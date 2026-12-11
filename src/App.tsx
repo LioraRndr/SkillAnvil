@@ -1,12 +1,12 @@
 import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import type { CSSProperties, ReactNode } from "react";
 import { listen } from "@tauri-apps/api/event";
+import { getCurrentWindow } from "@tauri-apps/api/window";
 import {
   AlertTriangle,
   BadgeCheck,
   Check,
   CheckCircle2,
-  ChevronDown,
   ChevronLeft,
   ChevronRight,
   ChevronsUpDown,
@@ -23,6 +23,7 @@ import {
   Languages,
   Laptop,
   Library,
+  Minus,
   List,
   Loader2,
   Plus,
@@ -33,6 +34,7 @@ import {
   Settings as SettingsIcon,
   ShieldAlert,
   Sparkles,
+  Square,
   Star,
   Tag as TagIcon,
   Trash2,
@@ -110,13 +112,66 @@ type Tab = {
   snapshots: Snapshot[] | null;
 };
 
+/// Preset catalog. Keep ids, names, colors, and order aligned with
+/// `default_custom_tags` in src-tauri/src/main.rs.
 const defaultTags: Tag[] = [
   { id: "writing", name: "写作", color: "#7dd3fc" },
+  { id: "frontend", name: "前端", color: "#60a5fa" },
+  { id: "design", name: "设计", color: "#e879f9" },
+  { id: "image", name: "图像", color: "#fb7185" },
+  { id: "media", name: "音视频", color: "#f9a8d4" },
+  { id: "social", name: "社媒", color: "#fb923c" },
   { id: "coding", name: "开发", color: "#86efac" },
-  { id: "review", name: "审查", color: "#fcd34d" }
+  { id: "qa", name: "测试", color: "#2dd4bf" },
+  { id: "review", name: "审查", color: "#fcd34d" },
+  { id: "security", name: "安全", color: "#fca5a5" },
+  { id: "release", name: "发布", color: "#bef264" },
+  { id: "skills", name: "技能", color: "#d8b4fe" },
+  { id: "research", name: "研究", color: "#22d3ee" },
+  { id: "documents", name: "文档", color: "#cbd5e1" },
+  { id: "data", name: "数据", color: "#fde68a" },
+  { id: "knowledge", name: "知识", color: "#a78bfa" },
+  { id: "thinking", name: "思维", color: "#818cf8" },
+  { id: "business", name: "商业", color: "#fdba74" },
+  { id: "collab", name: "协作", color: "#67e8f9" },
+  { id: "game", name: "游戏", color: "#d9f99d" }
 ];
 
-const TAG_COLORS = ["#7dd3fc", "#86efac", "#fcd34d", "#fca5a5", "#c4b5fd", "#fdba74", "#a5b4fc"];
+const TAG_COLORS = defaultTags.map((tag) => tag.color);
+
+/// Sidebar parents. Membership is by tag id, so a renamed preset stays in its
+/// group and tags the user creates land in 其他.
+const TAG_GROUPS: { id: string; name: string; tagIds: string[] }[] = [
+  { id: "create", name: "创作", tagIds: ["writing", "design", "image", "media", "social"] },
+  { id: "build", name: "工程", tagIds: ["frontend", "coding", "qa", "review", "security", "release", "skills", "game"] },
+  { id: "know", name: "知识", tagIds: ["research", "documents", "data", "knowledge", "thinking"] },
+  { id: "work", name: "工作", tagIds: ["business", "collab"] }
+];
+
+const PRESET_TAG_IDS = new Set(TAG_GROUPS.flatMap((group) => group.tagIds));
+const OTHER_TAG_GROUP = "other";
+
+function tagsInGroup(groupId: string, tags: Tag[]): Tag[] {
+  if (groupId === OTHER_TAG_GROUP) return tags.filter((tag) => !PRESET_TAG_IDS.has(tag.id));
+  const group = TAG_GROUPS.find((item) => item.id === groupId);
+  if (!group) return [];
+  const byId = new Map(tags.map((tag) => [tag.id, tag]));
+  return group.tagIds.flatMap((id) => {
+    const tag = byId.get(id);
+    return tag ? [tag] : [];
+  });
+}
+
+function groupTagsForSidebar(tags: Tag[]): { id: string; name: string; tags: Tag[] }[] {
+  const groups = TAG_GROUPS.map((group) => ({
+    id: group.id,
+    name: group.name,
+    tags: tagsInGroup(group.id, tags)
+  })).filter((group) => group.tags.length > 0);
+  const other = tagsInGroup(OTHER_TAG_GROUP, tags);
+  if (other.length > 0) groups.push({ id: OTHER_TAG_GROUP, name: "其他", tags: other });
+  return groups;
+}
 
 const isMacPlatform = navigator.platform.toLowerCase().includes("mac");
 
@@ -220,6 +275,8 @@ export default function App() {
   const settingsWriteQueue = useRef<Promise<void>>(Promise.resolve());
   const settingsEditRevision = useRef(0);
   const scanRevision = useRef(0);
+  const classifyGen = useRef(0);
+  const classifyRef = useRef<() => void>(() => {});
   // Navigation follows saved settings; disk scans only supply roots and Skill contents.
   const agents = useMemo<Agent[]>(() => confirmedSettings.customAgents.filter((agent) => agent.enabled).map((config) => {
     const scanned = scannedAgents.find((agent) => agent.id === config.id);
@@ -234,6 +291,7 @@ export default function App() {
   const [syncBusy, setSyncBusy] = useState(false);
   const [provenance, setProvenance] = useState<Map<string, SkillProvenance>>(new Map());
   const [traceProgress, setTraceProgress] = useState<{ done: number; total: number } | null>(null);
+  const [classifyProgress, setClassifyProgress] = useState<{ done: number; total: number } | null>(null);
   const [provFilter, setProvFilter] = useState<ProvenanceStatus | "all">("all");
   const [showProvenanceInfo, setShowProvenanceInfo] = useState(false);
   const [contextMenu, setContextMenu] = useState<ContextMenu | null>(null);
@@ -247,6 +305,8 @@ export default function App() {
   const inflightSaves = useRef<Map<string, Promise<boolean>>>(new Map());
   const [editingCategoryId, setEditingCategoryId] = useState<string | null>(null);
   const [editingTagId, setEditingTagId] = useState<string | null>(null);
+  const [collapsedTagGroups, setCollapsedTagGroups] = useState<Set<string>>(() => new Set());
+  const [agentsOpen, setAgentsOpen] = useState(false);
   const [confirmDeleteCategoryId, setConfirmDeleteCategoryId] = useState<string | null>(null);
   const [confirmDeleteTagId, setConfirmDeleteTagId] = useState<string | null>(null);
   const [cloningSkill, setCloningSkill] = useState<Skill | null>(null);
@@ -307,6 +367,7 @@ export default function App() {
           if (!alive || revision !== scanRevision.current) return;
           setAgents(agentList);
           applySkills(skillList);
+          classifyRef.current();
         } catch (err) {
           if (alive && revision === scanRevision.current) setError(errorMessage(err));
         }
@@ -339,6 +400,83 @@ export default function App() {
     window.setTimeout(() => setToasts((prev) => prev.filter((t) => t.id !== id)), type === "error" ? 5000 : 3000);
   });
 
+  // 归类跟在扫描后面，单独跑。不要在这里再调用 scanAgents。
+  const autoClassify = useStableCallback(() => {
+    const gen = ++classifyGen.current;
+    setClassifyProgress({ done: 0, total: 0 });
+    void (async () => {
+      let judgedTotal = 0;
+      let applied = 0;
+      let skipped = 0;
+      const mergeUpdates = (updates: { id: string; tags: Tag[] }[]) => {
+        if (updates.length === 0) return;
+        const byId = new Map(updates.map((item) => [item.id, item.tags]));
+        setSkills((items) => {
+          let changed = false;
+          const next = items.map((item) => {
+            const tags = byId.get(item.id);
+            if (!tags) return item;
+            changed = true;
+            return { ...item, tags };
+          });
+          return changed ? next : items;
+        });
+        updateTabs((list) => {
+          let changed = false;
+          const next = list.map((tab) => {
+            const tags = byId.get(tab.skill.id);
+            if (!tags) return tab;
+            changed = true;
+            return { ...tab, skill: { ...tab.skill, tags } };
+          });
+          return changed ? next : list;
+        });
+      };
+      try {
+        for (let turn = 0; turn < 400; turn += 1) {
+          if (gen !== classifyGen.current) return;
+          const step = await api.classifySkills();
+          mergeUpdates(step.updates);
+          if (gen !== classifyGen.current) return;
+          if (step.busy) {
+            await new Promise((resolve) => window.setTimeout(resolve, 400));
+            continue;
+          }
+          judgedTotal += step.judged;
+          applied += step.applied;
+          skipped += step.skipped;
+          const working = step.pending > 0 || judgedTotal > 0;
+          if (working) {
+            setClassifyProgress({ done: Math.max(0, step.total - step.pending), total: step.total });
+          }
+          if (!step.stopped && step.pending > 0) continue;
+          if (!working && !step.stopped) {
+            setClassifyProgress(null);
+            return;
+          }
+          if (step.message) showToast(step.message, step.messageError ? "error" : "info");
+          else if (step.pending === 0 && judgedTotal > 0) {
+            const parts = ["自动归类完成"];
+            if (applied > 0) parts.push(`打上 ${applied} 个`);
+            if (skipped > 0) parts.push(`${skipped} 个置信度不够，先不打`);
+            showToast(parts.join("，"));
+          }
+          setClassifyProgress(null);
+          return;
+        }
+        if (gen === classifyGen.current) {
+          setClassifyProgress(null);
+          showToast("自动归类先停在这里，剩下的下次会再试。", "info");
+        }
+      } catch (err) {
+        if (gen !== classifyGen.current) return;
+        setClassifyProgress(null);
+        showToast(`自动归类停了：${errorMessage(err)}`, "error");
+      }
+    })();
+  });
+  classifyRef.current = autoClassify;
+
   const activeTab = activeKey ? tabs.find((tab) => tab.skill.id === activeKey) ?? null : null;
   const activeDoc = activeTab ? activeTab.docs[activeTab.file] ?? null : null;
   const isHome = !activeTab;
@@ -359,6 +497,21 @@ export default function App() {
     }
     return new Map(Array.from(names, ([id, set]) => [id, set.size]));
   }, [skills]);
+  const skillNamesByTag = useMemo(() => {
+    const names = new Map<string, Set<string>>();
+    for (const skill of skills) {
+      for (const tag of skill.tags) {
+        let set = names.get(tag.id);
+        if (!set) {
+          set = new Set();
+          names.set(tag.id, set);
+        }
+        set.add(skill.name);
+      }
+    }
+    return names;
+  }, [skills]);
+  const tagGroups = useMemo(() => groupTagsForSidebar(settings.customTags), [settings.customTags]);
 
   const visibleSkills = useMemo(() => {
     const q = query.trim().toLowerCase();
@@ -375,6 +528,10 @@ export default function App() {
       if (filter.agentId && skill.agentId !== filter.agentId) return false;
       if (filter.starred && !skill.starred) return false;
       if (filter.tagId && !skill.tags.some((tag) => tag.id === filter.tagId)) return false;
+      if (filter.tagGroupId) {
+        const ids = new Set(tagsInGroup(filter.tagGroupId, settings.customTags).map((tag) => tag.id));
+        if (!skill.tags.some((tag) => ids.has(tag.id))) return false;
+      }
       if (categorySkillNames && !categorySkillNames.has(skill.name)) return false;
       if (provFilter !== "all" && (provenance.get(skill.name)?.status ?? "unknown") !== provFilter) return false;
       if (!q) return true;
@@ -393,7 +550,7 @@ export default function App() {
       }
     }
     return Array.from(seen.values());
-  }, [filter, query, skills, settings.customAgents, provFilter, provenance]);
+  }, [filter, query, skills, settings.customAgents, settings.customTags, provFilter, provenance]);
 
   // Skills that live inside any manual folder should NOT appear in the overview.
   const classifiedNames = useMemo(() => {
@@ -574,6 +731,7 @@ export default function App() {
       const provMap = mergeProvByName(new Map(), provList, idToName);
       setProvenance(provMap);
       void autoTraceProvenance(scanResult.skills, provMap, false, settingsResult.provenanceAgentId);
+      classifyRef.current();
     } catch (err) {
       if (revision === scanRevision.current) setError(errorMessage(err));
     } finally {
@@ -593,6 +751,7 @@ export default function App() {
       setScanIssues(result.scanErrors ?? []);
       if (announce) showToast(`扫描完成：${new Set(result.skills.map((skill) => skill.name)).size} 个 Skill`);
       void autoTraceProvenance(result.skills, provenance, false, confirmedSettingsRef.current.provenanceAgentId);
+      classifyRef.current();
     } catch (err) {
       if (revision === scanRevision.current) setError(errorMessage(err));
     } finally {
@@ -1311,6 +1470,7 @@ export default function App() {
 
   const themeClass = settings.theme === "light" ? "theme-light" : settings.theme === "system" ? "theme-system" : "theme-dark";
   const isMacChrome = document.documentElement.classList.contains("is-macos");
+  const isWindowsChrome = document.documentElement.classList.contains("is-windows");
   const activeSyncTargets = syncDraft?.targets.filter((target) => target.status !== "same") ?? [];
 
   // Resolve a folder ref to its display data + member skills (self-contained,
@@ -1501,6 +1661,11 @@ export default function App() {
   const listClass = viewMode === "grid" ? "skill-grid" : "skill-list";
   const overviewTools = (
     <div className="page-tools">
+      {classifyProgress && (
+        <span className="trace-progress" title="未归类的技能会把名字、简介和一段摘录发到分类服务">
+          <Loader2 size={13} className="spin" /> {classifyProgress.total > 0 ? `归类 ${classifyProgress.done}/${classifyProgress.total}` : "正在归类"}
+        </span>
+      )}
       {traceProgress && (
         <span className="trace-progress" title="正在对照 skills.sh 判断来源">
           <Loader2 size={13} className="spin" /> 溯源 {traceProgress.done}/{traceProgress.total}
@@ -1527,8 +1692,19 @@ export default function App() {
   function scopeLabel() {
     if (filter.starred) return "收藏夹";
     if (filter.tagId) return settings.customTags.find((tag) => tag.id === filter.tagId)?.name ?? "标签";
+    if (filter.tagGroupId) return tagGroups.find((group) => group.id === filter.tagGroupId)?.name ?? "标签";
     if (filter.agentId) return agentName(agents, filter.agentId);
     return "全部 Skill";
+  }
+
+  function tagNameCount(tagIds: string[]) {
+    const names = new Set<string>();
+    for (const id of tagIds) {
+      const set = skillNamesByTag.get(id);
+      if (!set) continue;
+      for (const name of set) names.add(name);
+    }
+    return names.size;
   }
 
   function scopeHead(): { eyebrow: ReactNode; title: ReactNode; meta: ReactNode } {
@@ -1542,6 +1718,13 @@ export default function App() {
       return {
         eyebrow: <><span className="tag-dot" style={{ background: tag?.color }} /> 标签</>,
         title: tag?.name ?? "标签",
+        meta: countText,
+      };
+    }
+    if (filter.tagGroupId) {
+      return {
+        eyebrow: <><TagIcon size={12} /> 标签</>,
+        title: tagGroups.find((group) => group.id === filter.tagGroupId)?.name ?? "标签",
         meta: countText,
       };
     }
@@ -1617,11 +1800,11 @@ export default function App() {
     }
 
     const head = scopeHead();
-    const flat = Boolean(filter.tagId || filter.starred);
+    const flat = Boolean(filter.tagId || filter.tagGroupId || filter.starred);
     const cards = flat ? overviewSkills : standaloneSkills;
     const empty = flat ? overviewSkills.length === 0 : standaloneSkills.length === 0 && folderCards.length === 0;
     return (
-      <div className="page" key={`scope:${filter.agentId ?? ""}:${filter.tagId ?? ""}:${filter.starred ? 1 : 0}`}>
+      <div className="page" key={`scope:${filter.agentId ?? ""}:${filter.tagId ?? ""}:${filter.tagGroupId ?? ""}:${filter.starred ? 1 : 0}`}>
         <PageHead eyebrow={head.eyebrow} title={head.title} meta={head.meta} tools={overviewTools} />
         {booting ? (
           <SkeletonGrid listClass={listClass} />
@@ -1634,6 +1817,8 @@ export default function App() {
             <EmptyState icon={<Star size={22} />} title="还没有收藏的 Skill" body="点亮任意 Skill 卡片左上角的星标即可收藏。" />
           ) : filter.tagId ? (
             <EmptyState icon={<TagIcon size={22} />} title="这个标签下还没有 Skill" body="把 Skill 卡片拖到侧边栏的这个标签即可打标。" />
+          ) : filter.tagGroupId ? (
+            <EmptyState icon={<TagIcon size={22} />} title="这个分类下还没有 Skill" body="把 Skill 卡片拖到侧边栏里的二级标签即可打标。" />
           ) : provFilter !== "all" ? (
             <EmptyState icon={<BadgeCheck size={22} />} title="没有符合该来源的 Skill" body="换一个来源筛选试试。">
               <button className="btn" onClick={() => setProvFilter("all")}>显示全部来源</button>
@@ -1666,8 +1851,69 @@ export default function App() {
   const dirtyFiles = useMemo(() => new Set(activeTab ? Object.values(activeTab.docs).filter((doc) => doc.saveState === "dirty" || doc.saveState === "saving" || doc.saveState === "error").map((doc) => doc.file) : []), [activeTab]);
   const translationShowing = Boolean(activeDoc?.translation?.showing && (activeDoc.translation.status === "loading" || activeDoc.translation.status === "done"));
 
+  function renderSidebarTag(tag: Tag) {
+    const dropKey = `tag:${tag.id}`;
+    const count = skillNamesByTag.get(tag.id)?.size ?? 0;
+    return (
+      <div
+        key={tag.id}
+        className={`sidebar-tag-item${dropTarget === dropKey ? " drop-active" : ""}${dragging ? " drop-armed" : ""}`}
+        onMouseEnter={() => onDropTargetEnter("tag", tag.id)}
+        onMouseLeave={onDropTargetLeave}
+      >
+        {editingTagId === tag.id ? (
+          <InlineInput
+            placeholder="标签名称"
+            initialValue={tag.name}
+            onSubmit={(name) => {
+              void updateSettings({ ...settings, customTags: settings.customTags.map((t) => t.id === tag.id ? { ...t, name } : t) });
+              setEditingTagId(null);
+            }}
+            onCancel={() => setEditingTagId(null)}
+          />
+        ) : (
+          <>
+            <button className={navClass(onSkillsPane && !openFolder && filter.tagId === tag.id)} onClick={() => navigate({ filter: { tagId: tag.id }, folder: null })}>
+              <span className="tag-dot" style={{ background: tag.color }} /> <span className="agent-name">{tag.name}</span>
+              {count > 0 && <span className="nav-count">{count}</span>}
+            </button>
+            {confirmDeleteTagId === tag.id ? (
+              <div className="sidebar-confirm">
+                <span className="sidebar-confirm-label">删除?</span>
+                <button className="icon-btn danger" onClick={(e) => {
+                  e.stopPropagation();
+                  const remaining = settings.customTags.filter((t) => t.id !== tag.id);
+                  void updateSettings({ ...settings, customTags: remaining });
+                  setConfirmDeleteTagId(null);
+                  if (filter.tagId === tag.id || (filter.tagGroupId && tagsInGroup(filter.tagGroupId, remaining).length === 0)) setFilter({});
+                }} title="确认删除"><Check size={12} /></button>
+                <button className="icon-btn" onClick={(e) => {
+                  e.stopPropagation();
+                  setConfirmDeleteTagId(null);
+                }} title="取消"><X size={12} /></button>
+              </div>
+            ) : (
+              <div className="sidebar-item-actions">
+                <button className="icon-btn" onClick={(e) => {
+                  e.stopPropagation();
+                  setConfirmDeleteTagId(null);
+                  setEditingTagId(tag.id);
+                }} title="重命名"><SettingsIcon size={12} /></button>
+                <button className="icon-btn danger" onClick={(e) => {
+                  e.stopPropagation();
+                  setConfirmDeleteTagId(tag.id);
+                }} title="删除"><Trash2 size={12} /></button>
+              </div>
+            )}
+          </>
+        )}
+      </div>
+    );
+  }
+
   return (
     <div className={`app-shell ${themeClass}${dragging ? " is-dragging" : ""}`}>
+      {isWindowsChrome && <WindowCaption />}
       <aside className="sidebar">
         {isMacChrome && <div className="titlebar-drag" data-tauri-drag-region />}
         <div className="brand">
@@ -1699,7 +1945,7 @@ export default function App() {
 
         <div className="section-title">资料库</div>
         <nav className="nav-section">
-          <button className={navClass(onSkillsPane && !openFolder && !filter.agentId && !filter.starred && !filter.tagId)} onClick={() => navigate({ filter: {}, folder: null })}>
+          <button className={navClass(onSkillsPane && !openFolder && !filter.agentId && !filter.starred && !filter.tagId && !filter.tagGroupId)} onClick={() => navigate({ filter: {}, folder: null })}>
             <Library size={16} /> <span className="agent-name">全部 Skill</span> <span className="nav-count">{uniqueSkillCount}</span>
           </button>
           <button className={navClass(onSkillsPane && !openFolder && Boolean(filter.starred))} onClick={() => navigate({ filter: { starred: true }, folder: null })}>
@@ -1707,8 +1953,78 @@ export default function App() {
           </button>
         </nav>
 
-        <div className="section-title">Agents</div>
-        <nav className="nav-section grow">
+        <div className="section-title">
+          <span>标签</span>
+          <button className="add-btn" onClick={() => {
+            const color = TAG_COLORS[settings.customTags.length % TAG_COLORS.length];
+            const newTag = { id: `tag-${crypto.randomUUID().slice(0, 8)}`, name: nextDefaultName(settings.customTags, "新标签"), color };
+            void updateSettings({ ...settings, customTags: [...settings.customTags, newTag] });
+            setCollapsedTagGroups((prev) => {
+              if (!prev.has(OTHER_TAG_GROUP)) return prev;
+              const next = new Set(prev);
+              next.delete(OTHER_TAG_GROUP);
+              return next;
+            });
+            setEditingTagId(newTag.id);
+            setConfirmDeleteTagId(null);
+          }} title="添加标签" aria-label="添加标签"><Plus size={14} /></button>
+        </div>
+        <nav className="nav-section tag-nav">
+          {tagGroups.map((group) => {
+            const collapsed = collapsedTagGroups.has(group.id);
+            const groupCount = tagNameCount(group.tags.map((tag) => tag.id));
+            return (
+              <div className="tag-group" key={group.id}>
+                <div className="tag-group-head">
+                  <button
+                    type="button"
+                    className="tag-group-toggle"
+                    aria-expanded={!collapsed}
+                    aria-label={collapsed ? `展开${group.name}` : `收起${group.name}`}
+                    onClick={() => setCollapsedTagGroups((prev) => {
+                      const next = new Set(prev);
+                      if (next.has(group.id)) next.delete(group.id);
+                      else next.add(group.id);
+                      return next;
+                    })}
+                  >
+                    <ChevronRight size={14} className={collapsed ? "fold-chevron" : "fold-chevron is-open"} />
+                  </button>
+                  <button
+                    type="button"
+                    className={navClass(onSkillsPane && !openFolder && filter.tagGroupId === group.id && !filter.tagId)}
+                    onClick={() => {
+                      setCollapsedTagGroups((prev) => {
+                        if (!prev.has(group.id)) return prev;
+                        const next = new Set(prev);
+                        next.delete(group.id);
+                        return next;
+                      });
+                      navigate({ filter: { tagGroupId: group.id }, folder: null });
+                    }}
+                  >
+                    <span className="agent-name">{group.name}</span>
+                    {groupCount > 0 && <span className="nav-count">{groupCount}</span>}
+                  </button>
+                </div>
+                <Fold open={!collapsed}>
+                  <div className="tag-group-children">
+                    {group.tags.map((tag) => renderSidebarTag(tag))}
+                  </div>
+                </Fold>
+              </div>
+            );
+          })}
+        </nav>
+
+        <div className="section-title">
+          <button type="button" className="section-fold" aria-expanded={agentsOpen} onClick={() => setAgentsOpen((open) => !open)}>
+            <ChevronRight size={12} className={agentsOpen ? "fold-chevron is-open" : "fold-chevron"} />
+            <span>Agents</span>
+          </button>
+        </div>
+        <Fold open={agentsOpen}>
+        <nav className="nav-section agent-nav">
           {agents.map((agent) => {
             const agentConfig = settings.customAgents.find((a) => a.id === agent.id);
             const categories = agentConfig?.categories ?? [];
@@ -1768,75 +2084,7 @@ export default function App() {
             </button>
           )}
         </nav>
-
-        <div className="section-title">
-          <span>标签</span>
-          <button className="add-btn" onClick={() => {
-            const color = TAG_COLORS[settings.customTags.length % TAG_COLORS.length];
-            const newTag = { id: `tag-${crypto.randomUUID().slice(0, 8)}`, name: nextDefaultName(settings.customTags, "新标签"), color };
-            void updateSettings({ ...settings, customTags: [...settings.customTags, newTag] });
-            setEditingTagId(newTag.id);
-            setConfirmDeleteTagId(null);
-          }} title="添加标签" aria-label="添加标签"><Plus size={14} /></button>
-        </div>
-        <nav className="nav-section tag-nav">
-          {settings.customTags.map((tag) => {
-            const dropKey = `tag:${tag.id}`;
-            return (
-            <div
-              key={tag.id}
-              className={`sidebar-tag-item${dropTarget === dropKey ? " drop-active" : ""}${dragging ? " drop-armed" : ""}`}
-              onMouseEnter={() => onDropTargetEnter("tag", tag.id)}
-              onMouseLeave={onDropTargetLeave}
-            >
-              {editingTagId === tag.id ? (
-                <InlineInput
-                  placeholder="标签名称"
-                  initialValue={tag.name}
-                  onSubmit={(name) => {
-                    void updateSettings({ ...settings, customTags: settings.customTags.map((t) => t.id === tag.id ? { ...t, name } : t) });
-                    setEditingTagId(null);
-                  }}
-                  onCancel={() => setEditingTagId(null)}
-                />
-              ) : (
-                <>
-                  <button className={navClass(onSkillsPane && !openFolder && filter.tagId === tag.id)} onClick={() => navigate({ filter: { tagId: tag.id }, folder: null })}>
-                    <span className="tag-dot" style={{ background: tag.color }} /> <span className="agent-name">{tag.name}</span>
-                  </button>
-                  {confirmDeleteTagId === tag.id ? (
-                    <div className="sidebar-confirm">
-                      <span className="sidebar-confirm-label">删除?</span>
-                      <button className="icon-btn danger" onClick={(e) => {
-                        e.stopPropagation();
-                        void updateSettings({ ...settings, customTags: settings.customTags.filter((t) => t.id !== tag.id) });
-                        setConfirmDeleteTagId(null);
-                        if (filter.tagId === tag.id) setFilter({});
-                      }} title="确认删除"><Check size={12} /></button>
-                      <button className="icon-btn" onClick={(e) => {
-                        e.stopPropagation();
-                        setConfirmDeleteTagId(null);
-                      }} title="取消"><X size={12} /></button>
-                    </div>
-                  ) : (
-                    <div className="sidebar-item-actions">
-                      <button className="icon-btn" onClick={(e) => {
-                        e.stopPropagation();
-                        setConfirmDeleteTagId(null);
-                        setEditingTagId(tag.id);
-                      }} title="重命名"><SettingsIcon size={12} /></button>
-                      <button className="icon-btn danger" onClick={(e) => {
-                        e.stopPropagation();
-                        setConfirmDeleteTagId(tag.id);
-                      }} title="删除"><Trash2 size={12} /></button>
-                    </div>
-                  )}
-                </>
-              )}
-            </div>
-            );
-          })}
-        </nav>
+        </Fold>
 
         <div className="sidebar-actions">
           <button className="ghost-button" onClick={() => void refresh(true)} disabled={scanning} title="重新扫描所有 Agent 目录">
@@ -1942,7 +2190,7 @@ export default function App() {
           <div className="view-area">
             <div className={`view page-scroll${isHome ? "" : " is-hidden"}`} ref={pageScrollRef} aria-hidden={!isHome || undefined}>
               {pane === "settings" ? (
-                <div className="page" key="settings">
+                <div className="page page-settings" key="settings">
                   <PageHead
                     eyebrow={<><SettingsIcon size={12} /> 偏好设置</>}
                     title="设置"
@@ -2299,6 +2547,7 @@ export default function App() {
       <footer className="statusbar">
         <span>{agents.length} agents</span>
         <span>{uniqueSkillCount} skills</span>
+        {classifyProgress && <span className="statusbar-progress"><Loader2 size={11} className="spin" /> {classifyProgress.total > 0 ? `归类 ${classifyProgress.done}/${classifyProgress.total}` : "正在归类"}</span>}
         {traceProgress && <span className="statusbar-progress"><Loader2 size={11} className="spin" /> 溯源 {traceProgress.done}/{traceProgress.total}</span>}
         {activeDoc && <span className={`statusbar-save state-${activeDoc.saveState}`}>{saveStateText(activeDoc.saveState)}</span>}
       </footer>
@@ -2312,6 +2561,65 @@ export default function App() {
         ))}
       </div>
     </div>
+  );
+}
+
+function WindowCaption() {
+  const [maximized, setMaximized] = useState(false);
+
+  useEffect(() => {
+    if (!("__TAURI_INTERNALS__" in window)) return;
+    const win = getCurrentWindow();
+    let stop = () => {};
+    let alive = true;
+    void win.isMaximized().then((value) => {
+      if (alive) setMaximized(value);
+    });
+    void win.onResized(() => {
+      void win.isMaximized().then((value) => {
+        if (alive) setMaximized(value);
+      });
+    }).then((unlisten) => {
+      if (!alive) unlisten();
+      else stop = unlisten;
+    });
+    return () => {
+      alive = false;
+      stop();
+    };
+  }, []);
+
+  return (
+    <header className="window-caption" data-tauri-drag-region="deep">
+      <div className="window-controls">
+        <button type="button" aria-label="最小化" title="最小化" onClick={() => void getCurrentWindow().minimize()}>
+          <Minus size={14} />
+        </button>
+        <button
+          type="button"
+          aria-label={maximized ? "还原" : "最大化"}
+          title={maximized ? "还原" : "最大化"}
+          onClick={() => {
+            const win = getCurrentWindow();
+            void win.toggleMaximize().then(() => win.isMaximized()).then(setMaximized);
+          }}
+        >
+          {maximized ? <RestoreIcon /> : <Square size={11} />}
+        </button>
+        <button type="button" className="window-close" aria-label="关闭" title="关闭" onClick={() => void getCurrentWindow().close()}>
+          <X size={15} />
+        </button>
+      </div>
+    </header>
+  );
+}
+
+function RestoreIcon() {
+  return (
+    <svg className="window-restore" width="12" height="12" viewBox="0 0 12 12" aria-hidden="true">
+      <rect x="3.25" y="1.25" width="7" height="7" />
+      <rect x="1.25" y="3.25" width="7" height="7" />
+    </svg>
   );
 }
 
@@ -2615,7 +2923,7 @@ function AgentNavGroup({
         >
           <span className="agent-icon-default"><AgentIcon icon={agent.icon || ""} size={16} /></span>
           {hasSub && (
-            <span className="agent-icon-hover">{expanded ? <ChevronDown size={14} /> : <ChevronRight size={14} />}</span>
+            <span className="agent-icon-hover"><ChevronRight size={14} className={expanded ? "fold-chevron is-open" : "fold-chevron"} /></span>
           )}
         </button>
         <button className={`agent-name-btn ${navClass(isAgentActive)}`} onClick={onSelectAgent}>
@@ -2624,7 +2932,8 @@ function AgentNavGroup({
         </button>
         <button className="add-category-icon" onClick={(e) => { e.stopPropagation(); onAddCategory(); }} title="新建分类" aria-label={`为 ${agent.name} 新建分类`}><Plus size={14} /></button>
       </div>
-      {expanded && hasSub && (
+      {hasSub && (
+      <Fold open={expanded}>
         <div className="agent-categories">
           {autoFolders.map((af) => (
             <div key={af.key} className="sidebar-folder-item">
@@ -2679,6 +2988,7 @@ function AgentNavGroup({
             );
           })}
         </div>
+      </Fold>
       )}
     </div>
   );
@@ -3379,7 +3689,7 @@ function SettingsPanel({ settings, onChange, onEnableAgents, agents, traceProgre
       <SettingsSection
         id="settings-tags"
         title="标签管理"
-        description="用于给 Skill 打标。也可以把 Skill 卡片直接拖到侧边栏的标签上。"
+        description="用于给 Skill 打标。也可以把 Skill 卡片直接拖到侧边栏的标签上。自动归类时，技能的名字、简介和一段正文摘录会发到分类服务。"
         action={addingTag ? (
           <InlineInput placeholder="标签名称" onSubmit={addTagWithName} onCancel={() => setAddingTag(false)} />
         ) : (
@@ -3483,12 +3793,15 @@ function SettingsPanel({ settings, onChange, onEnableAgents, agents, traceProgre
           </div>;
         })}
         {directoryEntries.length === 0 && <p className="agent-directory-empty">没有匹配的 Agent。</p>}
+        <Fold open={Boolean(selectedHarness)}>
         {selectedHarness && <div className="agent-loading-guide">
           <div className="agent-loading-guide-header"><strong>{selectedHarness.name}</strong><button type="button" className="link-button" onClick={() => void api.openUrl(selectedHarness.docs)}>官方说明 ↗</button></div>
           <p>{selectedHarness.loading}</p>
           {selectedHarness.projectPaths.length > 0 && <p>项目目录：{selectedHarness.projectPaths.map((path) => <code key={path}>{path}</code>)}。将对应项目 Skill 目录的绝对路径添加到下方列表。</p>}
           {selectedHarness.status === "native" && <p>同步后在 harness 的技能列表确认加载。云端、容器、SSH 和 WSL 使用各自环境的目录。</p>}
         </div>}
+        </Fold>
+        <Fold open={Boolean(selectedAgent)}>
         {selectedAgent && (
           <div className="agent-detail">
             <div className="agent-detail-header">
@@ -3557,6 +3870,7 @@ function SettingsPanel({ settings, onChange, onEnableAgents, agents, traceProgre
             </div>
           </div>
         )}
+        </Fold>
       </SettingsSection>
 
       <SettingsSection id="settings-about" title="关于" description="SkillAnvil 是一个本地优先的 Coding Agent Skill 工作台。">
@@ -3739,17 +4053,17 @@ function FileTreeItem({ node, selectedFile, dirtyFiles, onOpen, level }: { node:
     return (
       <div className="file-tree-group">
         <button type="button" className="file-tree-dir" style={{ paddingLeft: `${level * 12 + 4}px` }} onClick={() => setExpanded((current) => !current)} aria-expanded={expanded}>
-          {expanded ? <ChevronDown size={13} /> : <ChevronRight size={13} />}
+          <ChevronRight size={13} className={expanded ? "fold-chevron is-open" : "fold-chevron"} />
           <span className="file-tree-name">{node.name}</span>
           <span className="file-tree-count">{countFiles(node)}</span>
         </button>
-        {expanded && (
+        <Fold open={expanded}>
           <div className="file-tree-children" style={{ marginLeft: `${level * 12 + 10}px` }}>
             {node.children.map((child) => (
               <FileTreeItem key={child.path || child.name} node={child} selectedFile={selectedFile} dirtyFiles={dirtyFiles} onOpen={onOpen} level={level + 1} />
             ))}
           </div>
-        )}
+        </Fold>
       </div>
     );
   }
@@ -3876,6 +4190,20 @@ function InlineInput({ placeholder, autoFocus = true, compact = false, wide = fa
 
 function navClass(active: boolean) {
   return active ? "active" : "";
+}
+
+/// Height plus fade for every disclosure. Closed panels keep the last children
+/// so the height can ease shut instead of disappearing in the same frame.
+function Fold({ open, children }: { open: boolean; children: ReactNode }) {
+  const held = useRef(children);
+  if (open) held.current = children;
+  return (
+    <div className={open ? "fold-panel is-open" : "fold-panel"}>
+      <div className="fold-panel-inner" aria-hidden={open ? undefined : true}>
+        {open ? children : held.current}
+      </div>
+    </div>
+  );
 }
 
 function nextDefaultName(existing: { name: string }[], base: string) {

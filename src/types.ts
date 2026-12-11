@@ -64,6 +64,25 @@ export interface Tag {
   color: string;
 }
 
+export interface ClassifySkillUpdate {
+  id: string;
+  tags: Tag[];
+}
+
+export interface ClassifyStep {
+  total: number;
+  pending: number;
+  judged: number;
+  applied: number;
+  skipped: number;
+  failed: number;
+  busy: boolean;
+  stopped: boolean;
+  message?: string | null;
+  messageError: boolean;
+  updates: ClassifySkillUpdate[];
+}
+
 export interface Snapshot {
   id: string;
   skillId: string;
@@ -104,6 +123,9 @@ export interface SkillFilter {
   query?: string | null;
   starred?: boolean | null;
   tagId?: string | null;
+  // Client-only parent filter. The UI matches skills that carry any child tag.
+  // Rust's SkillFilter does not have this field, and get_skills is not sent it.
+  tagGroupId?: string | null;
   categoryId?: string | null;
   categoryAgentId?: string | null;
 }
