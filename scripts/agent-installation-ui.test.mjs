@@ -72,8 +72,8 @@ try {
   assert.equal(await panel.getByRole("checkbox", { name: "启用 Qwen Code", exact: true }).isChecked(), true);
   assert.equal(await panel.getByRole("checkbox", { name: "启用 Kimi Code CLI", exact: true }).isChecked(), true);
   assert.equal(await panel.getByRole("checkbox", { name: "启用 OpenCode", exact: true }).count(), 0);
-  await panel.locator("summary").click();
-  assert.match(await panel.locator("details").innerText(), /历史残留/);
+  await panel.getByRole("button", { name: /仅发现配置目录/ }).click();
+  assert.match(await panel.locator(".agent-installation-configured").innerText(), /历史残留/);
   await panel.getByRole("button", { name: "取消全选", exact: true }).click();
   assert.equal(await panel.getByRole("button", { name: "一键启用 (0)", exact: true }).isDisabled(), true);
   await panel.getByRole("button", { name: "全选可启用", exact: true }).click();
@@ -123,7 +123,12 @@ try {
   const sidebarSettings = page.locator(".sidebar-actions").getByRole("button", { name: "设置", exact: true });
   const settingsBounds = await sidebarSettings.boundingBox();
   assert.ok(settingsBounds && settingsBounds.y + settingsBounds.height <= 720, "Settings must remain within the window");
-  assert.equal(await page.locator(".nav-section.grow").evaluate(element => element.scrollHeight > element.clientHeight), true);
+  await page.getByRole("button", { name: "Agents", exact: true }).click();
+  const agentNav = page.locator(".nav-section.agent-nav");
+  await agentNav.evaluate(async (element) => {
+    await new Promise((resolve) => setTimeout(resolve, 280));
+    if (element.scrollHeight <= element.clientHeight) throw new Error("agent list does not scroll");
+  });
   await sidebarSettings.click();
   await page.getByRole("region", { name: "已安装 Agent 检测" }).waitFor();
   assert.deepEqual(failures, []);

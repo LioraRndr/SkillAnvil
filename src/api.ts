@@ -7,6 +7,7 @@ import type {
   ReadFileResult,
   ScanIssue,
   Settings,
+  ClassifyStep,
   Skill,
   SkillFilter,
   SkillProvenance,
@@ -48,6 +49,8 @@ export const api = {
   openUrl: (url: string) => call<void>("open_url", { url }),
   starSkill: (skillId: string, starred: boolean) => call<Skill>("star_skill", { skillId, starred }),
   setSkillTags: (skillId: string, tags: Tag[]) => call<Skill>("set_skill_tags", { skillId, tags }),
+  // 扫描之后单独归类。一次最多 8 个未记账的技能名，不把筛选条件发给后端。
+  classifySkills: () => call<ClassifyStep>("classify_skills"),
   getProvenance: () => call<SkillProvenance[]>("get_provenance"),
   traceProvenance: (skillIds: string[]) => call<SkillProvenance[]>("trace_skill_provenance", { skillIds }),
   getSnapshots: (skillId: string) => call<Snapshot[]>("get_snapshots", { skillId }),

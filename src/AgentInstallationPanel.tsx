@@ -1,5 +1,5 @@
 import { useState } from "react";
-import { Search, RefreshCcw, Check } from "lucide-react";
+import { Search, RefreshCcw, Check, ChevronRight } from "lucide-react";
 import { api } from "./api";
 import { agentIconMap, harnessById } from "./agentCatalog";
 import type { AgentInstallation, EnableInstalledAgentsResult, Settings } from "./types";
@@ -16,6 +16,7 @@ export function AgentInstallationPanel({ settings, onEnable }: {
   const [enabling, setEnabling] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
+  const [configuredOpen, setConfiguredOpen] = useState(false);
   const isEnabled = (id: string) => settings.customAgents.some((agent) => agent.id === id && agent.enabled);
   const installed = report?.filter((agent) => agent.status === "installed") ?? [];
   const configured = report?.filter((agent) => agent.status === "configured") ?? [];
@@ -82,11 +83,20 @@ export function AgentInstallationPanel({ settings, onEnable }: {
           </div>;
         })}
       </div>
-      {configured.length > 0 && <details className="agent-installation-configured">
-        <summary>仅发现配置目录 ({configured.length})</summary>
-        <p>配置目录可能是历史残留，需要确认客户端是否仍在使用；这些 Agent 不会自动勾选。</p>
-        {configured.map((agent) => <div key={agent.agentId}><strong>{agent.name}</strong>{agent.evidence.map((item) => <code key={item.path}>{item.path}</code>)}</div>)}
-      </details>}
+      {configured.length > 0 && <div className="agent-installation-configured">
+        <button type="button" className="agent-installation-fold" aria-expanded={configuredOpen} onClick={() => setConfiguredOpen((open) => !open)}>
+          <ChevronRight size={14} className={configuredOpen ? "fold-chevron is-open" : "fold-chevron"} />
+          <span>仅发现配置目录 ({configured.length})</span>
+        </button>
+        <div className={configuredOpen ? "fold-panel is-open" : "fold-panel"}>
+          <div className="fold-panel-inner" aria-hidden={configuredOpen ? undefined : true}>
+            <div className="agent-installation-configured-body">
+              <p>配置目录可能是历史残留，需要确认客户端是否仍在使用；这些 Agent 不会自动勾选。</p>
+              {configured.map((agent) => <div key={agent.agentId}><strong>{agent.name}</strong>{agent.evidence.map((item) => <code key={item.path}>{item.path}</code>)}</div>)}
+            </div>
+          </div>
+        </div>
+      </div>}
       <p className="agent-installation-hint">检测 PATH、常见应用位置和编辑器插件；不运行客户端。安装证据不代表已登录或插件已启用。启用后扫描配置的 Skill 目录。</p>
     </>}
   </section>;

@@ -766,17 +766,116 @@ input.switch:checked::before {
   gap: 1px;
 }
 
-.nav-section.grow {
+.nav-section.tag-nav {
   flex: 1;
   min-height: 0;
-  overflow: auto;
   margin-right: -4px;
   padding-right: 4px;
+  overflow: auto;
 }
 
-.nav-section.tag-nav {
+.nav-section.agent-nav {
+  flex: 0 1 auto;
   max-height: 28vh;
+  min-height: 0;
+  margin-right: -4px;
+  padding-right: 4px;
   overflow: auto;
+}
+
+.section-title .section-fold {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  margin-left: -2px;
+  padding: 1px 4px;
+  border: 0;
+  border-radius: 5px;
+  color: inherit;
+  background: transparent;
+  font: inherit;
+  font-weight: inherit;
+  letter-spacing: inherit;
+  text-transform: inherit;
+}
+
+.section-title .section-fold:hover {
+  color: var(--text-soft);
+  background: var(--field-hover);
+}
+
+.section-title .section-fold svg {
+  width: 12px;
+  height: 12px;
+  flex: none;
+}
+
+.fold-chevron,
+.nav-section button .fold-chevron,
+.file-list button .fold-chevron {
+  transition: transform 240ms var(--ease-out);
+}
+
+.fold-chevron.is-open {
+  transform: rotate(90deg);
+}
+
+.fold-panel {
+  display: grid;
+  grid-template-rows: 0fr;
+  transition: grid-template-rows 240ms var(--ease-out);
+}
+
+.fold-panel.is-open {
+  grid-template-rows: 1fr;
+}
+
+.fold-panel > .fold-panel-inner {
+  min-height: 0;
+  overflow: hidden;
+  opacity: 0;
+  pointer-events: none;
+  transition: opacity 120ms ease;
+}
+
+.fold-panel.is-open > .fold-panel-inner {
+  opacity: 1;
+  pointer-events: auto;
+  transition: opacity 180ms ease 50ms;
+}
+
+.tag-group + .tag-group {
+  margin-top: 4px;
+}
+
+.tag-group-head {
+  display: flex;
+  align-items: center;
+  width: 100%;
+}
+
+.nav-section .tag-group-toggle {
+  flex: 0 0 22px;
+  justify-content: center;
+  width: 22px;
+  min-height: 26px;
+  padding: 0;
+}
+
+.nav-section .tag-group-head > button:not(.tag-group-toggle) {
+  flex: 1 1 auto;
+  width: auto;
+  min-width: 0;
+  font-weight: 600;
+}
+
+.tag-group-children {
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+  margin: 1px 0 4px 11px;
+  padding-left: 6px;
+  border-left: 1px solid var(--line-soft);
 }
 
 .nav-section button,
@@ -1405,6 +1504,10 @@ input.switch:checked::before {
   margin: 0 auto;
   padding: 26px 40px 64px;
   animation: page-in 260ms var(--ease-out);
+}
+
+.page.page-settings {
+  max-width: 960px;
 }
 
 /* =========================================================================
@@ -2989,7 +3092,9 @@ input.switch:checked::before {
   display: flex;
   flex-direction: column;
   gap: 34px;
+  width: 100%;
   max-width: 880px;
+  margin-inline: auto;
 }
 
 .settings-nav {
@@ -3504,11 +3609,26 @@ input.switch:checked::before {
   font-size: 12px;
 }
 
-.agent-installation-configured summary {
+.agent-installation-fold {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  margin: 0;
+  padding: 0;
+  border: 0;
+  background: transparent;
+  color: inherit;
+  font: inherit;
   cursor: pointer;
 }
 
-.agent-installation-configured > div {
+.agent-installation-fold svg {
+  width: 14px;
+  height: 14px;
+  flex: none;
+}
+
+.agent-installation-configured-body {
   display: grid;
   gap: 3px;
   margin-top: 8px;
@@ -4318,6 +4438,78 @@ html.is-macos body {
 
 .is-macos .toast-container {
   bottom: 18px;
+}
+
+/* Windows frameless caption. The native title bar is off; this strip drags
+   the window and holds minimize / maximize / close. Close still goes through
+   the app close handler, so minimize-to-tray stays intact. */
+.is-windows .app-shell {
+  grid-template-rows: 32px minmax(0, 1fr) 26px;
+}
+
+.is-windows .window-caption {
+  grid-column: 1 / -1;
+  grid-row: 1;
+}
+
+.is-windows .sidebar,
+.is-windows .main {
+  grid-row: 2;
+}
+
+.is-windows .statusbar {
+  grid-row: 3;
+}
+
+.window-caption {
+  display: flex;
+  align-items: stretch;
+  justify-content: flex-end;
+  height: 32px;
+  background: var(--sidebar);
+  border-bottom: 1px solid var(--line-soft);
+  user-select: none;
+}
+
+.window-controls {
+  display: flex;
+  flex: none;
+}
+
+.window-controls button {
+  --window-control-bg: var(--sidebar);
+  display: grid;
+  place-items: center;
+  width: 46px;
+  height: 32px;
+  border: 0;
+  border-radius: 0;
+  color: var(--text-soft);
+  background: var(--window-control-bg);
+}
+
+.window-controls button:hover {
+  --window-control-bg: color-mix(in srgb, var(--text) 8%, var(--sidebar));
+  color: var(--text);
+}
+
+.window-controls .window-close:hover {
+  --window-control-bg: #c42b1c;
+  color: #fff;
+}
+
+.window-restore {
+  display: block;
+}
+
+.window-restore rect {
+  fill: none;
+  stroke: currentColor;
+  stroke-width: 1;
+}
+
+.window-restore rect:last-child {
+  fill: var(--window-control-bg);
 }
 
 /* Draggable strip under the overlaid traffic-light buttons. */

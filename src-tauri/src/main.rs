@@ -1,6 +1,7 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
 mod agent_installation;
+mod classify;
 
 use chrono::{DateTime, Utc};
 use directories::ProjectDirs;
@@ -307,6 +308,8 @@ struct AppState {
     /// close-to-tray behavior must be disabled, otherwise hiding the window
     /// leaves an unreachable ghost process.
     tray_available: std::sync::atomic::AtomicBool,
+    /// 同一次只跑一批归类，避免两个调用把同一批技能名各发一次。
+    classify_inflight: std::sync::atomic::AtomicBool,
 }
 
 fn main() {
@@ -382,6 +385,7 @@ fn main() {
             open_url,
             star_skill,
             set_skill_tags,
+            classify_skills,
             get_provenance,
             trace_skill_provenance,
             get_snapshots,
@@ -428,6 +432,7 @@ fn init_state() -> AppResult<AppState> {
         data_dir,
         lock: Mutex::new(()),
         tray_available: std::sync::atomic::AtomicBool::new(false),
+        classify_inflight: std::sync::atomic::AtomicBool::new(false),
     })
 }
 
@@ -886,6 +891,14 @@ fn set_skill_tags(state: State<AppState>, skill_id: String, tags: Vec<Tag>) -> A
 /// Duplicate ids in one request are collapsed instead of failing the batch.
 fn replace_skill_tags(conn: &mut Connection, skill_id: &str, tags: &[Tag]) -> AppResult<()> {
     let transaction = conn.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+    let name: String = transaction
+        .query_row(
+            "select name from skills where id = ?1",
+            params![skill_id],
+            |row| row.get(0),
+        )
+        .optional()?
+        .ok_or_else(|| AppError::Message("Skill 不存在，请重新扫描。".into()))?;
     transaction.execute(
         "delete from skill_tags where skill_id = ?1",
         params![skill_id],
@@ -901,8 +914,649 @@ fn replace_skill_tags(conn: &mut Connection, skill_id: &str, tags: &[Tag]) -> Ap
             params![skill_id, tag.id],
         )?;
     }
+    // 用户改过或清空的标签按技能名记账，自动归类不再覆盖。
+    let marker = tags.first().map(|tag| tag.id.as_str());
+    transaction.execute(
+        "insert into skill_classify(name, origin, tag_id, confidence, model, updated_at)
+         values(?1, 'user', ?2, null, null, ?3)
+         on conflict(name) do update set
+           origin = 'user',
+           tag_id = excluded.tag_id,
+           confidence = null,
+           model = null,
+           updated_at = excluded.updated_at",
+        params![name, marker, now()],
+    )?;
     transaction.commit()?;
     Ok(())
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct ClassifySkillUpdate {
+    id: String,
+    tags: Vec<Tag>,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct ClassifyStep {
+    total: u32,
+    pending: u32,
+    judged: u32,
+    applied: u32,
+    skipped: u32,
+    failed: u32,
+    busy: bool,
+    stopped: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    message: Option<String>,
+    message_error: bool,
+    updates: Vec<ClassifySkillUpdate>,
+}
+
+struct ClassifyPrepared {
+    updates: Vec<ClassifySkillUpdate>,
+    batch: Vec<classify::ClassifyInput>,
+    install_id: String,
+    total: u32,
+    pending: u32,
+}
+
+struct ClassifyStop {
+    message: String,
+    message_error: bool,
+}
+
+struct IncomingJudgment {
+    name: String,
+    tag_id: Option<String>,
+    confidence: Option<f64>,
+    error: Option<String>,
+}
+
+struct ClassifyCommit {
+    judged: u32,
+    applied: u32,
+    skipped: u32,
+    failed: u32,
+    total: u32,
+    pending: u32,
+    updates: Vec<ClassifySkillUpdate>,
+}
+
+#[derive(Deserialize)]
+struct ClassifyWire {
+    model: Option<String>,
+    #[serde(default)]
+    results: Vec<ClassifyWireItem>,
+}
+
+#[derive(Deserialize)]
+struct ClassifyWireItem {
+    name: String,
+    #[serde(default, rename = "tagId")]
+    tag_id: Option<String>,
+    #[serde(default)]
+    confidence: Option<f64>,
+    #[serde(default)]
+    error: Option<String>,
+}
+
+struct ClassifyInflight<'a>(&'a std::sync::atomic::AtomicBool);
+
+impl<'a> ClassifyInflight<'a> {
+    fn try_acquire(flag: &'a std::sync::atomic::AtomicBool) -> Option<Self> {
+        if flag
+            .compare_exchange(
+                false,
+                true,
+                std::sync::atomic::Ordering::AcqRel,
+                std::sync::atomic::Ordering::Acquire,
+            )
+            .is_ok()
+        {
+            Some(Self(flag))
+        } else {
+            None
+        }
+    }
+}
+
+impl Drop for ClassifyInflight<'_> {
+    fn drop(&mut self) {
+        self.0.store(false, std::sync::atomic::Ordering::Release);
+    }
+}
+
+/// 扫描完成之后单独归类。这里不调用扫描，失败也不改技能列表。
+#[tauri::command]
+async fn classify_skills(state: State<'_, AppState>) -> AppResult<ClassifyStep> {
+    let Some(_guard) = ClassifyInflight::try_acquire(&state.classify_inflight) else {
+        let db_path = state.db_path.clone();
+        let (total, pending) = tauri::async_runtime::spawn_blocking(move || {
+            let conn = open_db(&db_path)?;
+            classify_counts(&conn)
+        })
+        .await
+        .map_err(|err| AppError::Message(format!("无法归类：{err}")))??;
+        return Ok(ClassifyStep {
+            total,
+            pending,
+            judged: 0,
+            applied: 0,
+            skipped: 0,
+            failed: 0,
+            busy: true,
+            stopped: false,
+            message: None,
+            message_error: false,
+            updates: Vec::new(),
+        });
+    };
+
+    let db_path = state.db_path.clone();
+    let prepared = tauri::async_runtime::spawn_blocking(move || prepare_classify(&db_path))
+        .await
+        .map_err(|err| AppError::Message(format!("无法归类：{err}")))??;
+    if prepared.batch.is_empty() {
+        return Ok(ClassifyStep {
+            total: prepared.total,
+            pending: prepared.pending,
+            judged: 0,
+            applied: 0,
+            skipped: 0,
+            failed: 0,
+            busy: false,
+            stopped: false,
+            message: None,
+            message_error: false,
+            updates: prepared.updates,
+        });
+    }
+
+    let token = match read_classify_gate() {
+        Ok(token) => token,
+        Err(err) => {
+            return Ok(stopped_step(
+                prepared.total,
+                prepared.pending,
+                prepared.updates,
+                err.to_string(),
+                true,
+            ));
+        }
+    };
+    let mut batch = prepared.batch;
+    let body = classify::fit_request(&prepared.install_id, &mut batch);
+    let allowed: HashSet<String> = batch.iter().map(|item| item.name.clone()).collect();
+    let response = match post_classify(&token, body).await {
+        Ok(response) => response,
+        Err(stop) => {
+            return Ok(stopped_step(
+                prepared.total,
+                prepared.pending,
+                prepared.updates,
+                stop.message,
+                stop.message_error,
+            ));
+        }
+    };
+    let model = clip_model(response.model);
+    let items: Vec<IncomingJudgment> = response
+        .results
+        .into_iter()
+        .filter(|item| allowed.contains(&item.name))
+        .map(|item| IncomingJudgment {
+            name: item.name,
+            tag_id: item.tag_id,
+            confidence: item.confidence,
+            error: item.error,
+        })
+        .collect();
+    let db_path = state.db_path.clone();
+    let committed =
+        tauri::async_runtime::spawn_blocking(move || commit_judgments(&db_path, &items, model))
+            .await
+            .map_err(|err| AppError::Message(format!("无法归类：{err}")))??;
+    let stopped = committed.judged == 0 && committed.pending > 0;
+    let mut updates = prepared.updates;
+    updates.extend(committed.updates);
+    Ok(ClassifyStep {
+        total: committed.total,
+        pending: committed.pending,
+        judged: committed.judged,
+        applied: committed.applied,
+        skipped: committed.skipped,
+        failed: committed.failed,
+        busy: false,
+        stopped,
+        message: if stopped {
+            Some("这次没有得到可用的归类结果，没写入的技能下次会再试。".into())
+        } else {
+            None
+        },
+        message_error: stopped,
+        updates,
+    })
+}
+
+fn stopped_step(
+    total: u32,
+    pending: u32,
+    updates: Vec<ClassifySkillUpdate>,
+    message: String,
+    message_error: bool,
+) -> ClassifyStep {
+    ClassifyStep {
+        total,
+        pending,
+        judged: 0,
+        applied: 0,
+        skipped: 0,
+        failed: 0,
+        busy: false,
+        stopped: true,
+        message: Some(message),
+        message_error,
+        updates,
+    }
+}
+
+fn clip_model(model: Option<String>) -> Option<String> {
+    let clipped: String = model?.chars().take(40).collect();
+    if clipped.is_empty() {
+        None
+    } else {
+        Some(clipped)
+    }
+}
+
+fn prepare_classify(db_path: &Path) -> AppResult<ClassifyPrepared> {
+    let mut conn = open_db(db_path)?;
+    let settings = load_settings_from(&conn)?;
+    let known: HashMap<String, Tag> = settings
+        .custom_tags
+        .into_iter()
+        .map(|tag| (tag.id.clone(), tag))
+        .collect();
+    let changed = {
+        let tx = conn.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+        tx.execute(
+            "insert or ignore into skill_classify(name, origin, tag_id, confidence, model, updated_at)
+             select distinct s.name, 'user', null, null, null, ?1
+             from skills s
+             join skill_tags st on st.skill_id = s.id",
+            params![now()],
+        )?;
+        let cached = {
+            let mut stmt = tx.prepare(
+                "select name, tag_id from skill_classify
+                 where origin = 'auto' and tag_id is not null",
+            )?;
+            let rows = stmt.query_map([], |row| {
+                Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?))
+            })?;
+            rows.collect::<Result<Vec<_>, _>>()?
+        };
+        let mut changed = Vec::new();
+        for (name, tag_id) in cached {
+            let Some(tag) = known.get(&tag_id) else {
+                continue;
+            };
+            for id in skill_ids_named(&tx, &name)? {
+                if skill_has_only_tag(&tx, &id, &tag.id)? {
+                    continue;
+                }
+                write_single_tag(&tx, &id, tag)?;
+                changed.push(id);
+            }
+        }
+        tx.commit()?;
+        changed
+    };
+    let updates = classify_updates(&conn, &changed)?;
+    let (total, pending, batch) = select_batch(&conn)?;
+    let install_id = if batch.is_empty() {
+        String::new()
+    } else {
+        load_or_create_install_id(&conn)?
+    };
+    Ok(ClassifyPrepared {
+        updates,
+        batch,
+        install_id,
+        total,
+        pending,
+    })
+}
+
+fn commit_judgments(
+    db_path: &Path,
+    items: &[IncomingJudgment],
+    model: Option<String>,
+) -> AppResult<ClassifyCommit> {
+    let mut conn = open_db(db_path)?;
+    let settings = load_settings_from(&conn)?;
+    let known: HashMap<String, Tag> = settings
+        .custom_tags
+        .into_iter()
+        .map(|tag| (tag.id.clone(), tag))
+        .collect();
+    let model_ref = model.as_deref();
+    let changed = {
+        let tx = conn.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+        let mut judged = 0u32;
+        let mut applied = 0u32;
+        let mut skipped = 0u32;
+        let mut failed = 0u32;
+        let mut changed = Vec::new();
+        let mut seen = HashSet::new();
+        let stamp = now();
+        for item in items {
+            if !seen.insert(item.name.clone()) {
+                continue;
+            }
+            let tag_known = item
+                .tag_id
+                .as_ref()
+                .is_some_and(|id| known.contains_key(id));
+            match classify::decide_judgment(
+                item.tag_id.as_deref(),
+                item.confidence,
+                item.error.as_deref(),
+                tag_known,
+            ) {
+                classify::JudgeDecision::Retry => failed += 1,
+                classify::JudgeDecision::Record {
+                    apply_tag,
+                    confidence,
+                } => {
+                    let tag = if apply_tag {
+                        item.tag_id.as_ref().and_then(|id| known.get(id)).cloned()
+                    } else {
+                        None
+                    };
+                    let stored = tag.as_ref().map(|value| value.id.as_str());
+                    tx.execute(
+                        "insert into skill_classify(name, origin, tag_id, confidence, model, updated_at)
+                         values(?1, 'auto', ?2, ?3, ?4, ?5)
+                         on conflict(name) do update set
+                           origin = 'auto',
+                           tag_id = excluded.tag_id,
+                           confidence = excluded.confidence,
+                           model = excluded.model,
+                           updated_at = excluded.updated_at
+                         where skill_classify.origin != 'user'",
+                        params![item.name, stored, confidence, model_ref, stamp],
+                    )?;
+                    if tx.changes() == 0 {
+                        continue;
+                    }
+                    judged += 1;
+                    if let Some(tag) = tag {
+                        applied += 1;
+                        for id in skill_ids_named(&tx, &item.name)? {
+                            write_single_tag(&tx, &id, &tag)?;
+                            changed.push(id);
+                        }
+                    } else {
+                        skipped += 1;
+                    }
+                }
+            }
+        }
+        tx.commit()?;
+        (judged, applied, skipped, failed, changed)
+    };
+    let (judged, applied, skipped, failed, changed) = changed;
+    let updates = classify_updates(&conn, &changed)?;
+    let (total, pending) = classify_counts(&conn)?;
+    Ok(ClassifyCommit {
+        judged,
+        applied,
+        skipped,
+        failed,
+        total,
+        pending,
+        updates,
+    })
+}
+
+fn classify_counts(conn: &Connection) -> AppResult<(u32, u32)> {
+    let ledger = classify_ledger(conn)?;
+    let mut stmt = conn.prepare("select distinct name from skills")?;
+    let names = stmt.query_map([], |row| row.get::<_, String>(0))?;
+    let mut total = 0u32;
+    let mut pending = 0u32;
+    for name in names {
+        let name = name?;
+        if ledger.contains(&name) {
+            total += 1;
+        } else if classify::sendable_name(&name) {
+            total += 1;
+            pending += 1;
+        }
+    }
+    Ok((total, pending))
+}
+
+fn select_batch(conn: &Connection) -> AppResult<(u32, u32, Vec<classify::ClassifyInput>)> {
+    let ledger = classify_ledger(conn)?;
+    let mut stmt = conn.prepare("select name, description, dir_path from skills")?;
+    let rows = stmt.query_map([], |row| {
+        Ok((
+            row.get::<_, String>(0)?,
+            row.get::<_, String>(1)?,
+            row.get::<_, String>(2)?,
+        ))
+    })?;
+    let mut seen = HashSet::new();
+    let mut pending_reps: BTreeMap<String, (String, String, bool)> = BTreeMap::new();
+    let mut total = 0u32;
+    let mut pending = 0u32;
+    for row in rows {
+        let (name, description, dir_path) = row?;
+        let first = seen.insert(name.clone());
+        let canonical = Path::new(&dir_path)
+            .file_name()
+            .and_then(|value| value.to_str())
+            == Some(name.as_str());
+        if ledger.contains(&name) {
+            if first {
+                total += 1;
+            }
+            continue;
+        }
+        if !classify::sendable_name(&name) {
+            continue;
+        }
+        if first {
+            total += 1;
+            pending += 1;
+        }
+        let replace = match pending_reps.get(&name) {
+            Some((_, _, existing_canonical)) => !existing_canonical && canonical,
+            None => true,
+        };
+        if replace {
+            pending_reps.insert(name, (description, dir_path, canonical));
+        }
+    }
+    let mut batch = Vec::new();
+    for (name, (description, dir_path, _)) in pending_reps {
+        if batch.len() >= classify::CLASSIFY_BATCH {
+            break;
+        }
+        batch.push(classify::ClassifyInput {
+            name,
+            description: classify::clean_text(&description, 400),
+            excerpt: read_skill_excerpt(&dir_path),
+        });
+    }
+    Ok((total, pending, batch))
+}
+
+fn classify_ledger(conn: &Connection) -> AppResult<HashSet<String>> {
+    let mut stmt = conn.prepare("select name from skill_classify")?;
+    let rows = stmt.query_map([], |row| row.get(0))?;
+    rows.collect::<Result<HashSet<_>, _>>()
+        .map_err(AppError::from)
+}
+
+fn skill_ids_named(conn: &Connection, name: &str) -> AppResult<Vec<String>> {
+    let mut stmt = conn.prepare("select id from skills where name = ?1")?;
+    let rows = stmt.query_map(params![name], |row| row.get(0))?;
+    rows.collect::<Result<Vec<_>, _>>().map_err(AppError::from)
+}
+
+fn skill_has_only_tag(conn: &Connection, skill_id: &str, tag_id: &str) -> AppResult<bool> {
+    let count: i64 = conn.query_row(
+        "select count(*) from skill_tags where skill_id = ?1",
+        params![skill_id],
+        |row| row.get(0),
+    )?;
+    if count != 1 {
+        return Ok(false);
+    }
+    let matches: i64 = conn.query_row(
+        "select count(*) from skill_tags where skill_id = ?1 and tag_id = ?2",
+        params![skill_id, tag_id],
+        |row| row.get(0),
+    )?;
+    Ok(matches == 1)
+}
+
+fn write_single_tag(conn: &Connection, skill_id: &str, tag: &Tag) -> AppResult<()> {
+    conn.execute(
+        "delete from skill_tags where skill_id = ?1",
+        params![skill_id],
+    )?;
+    conn.execute(
+        "insert into tags(id, name, color) values(?1, ?2, ?3)
+         on conflict(id) do update set name = excluded.name, color = excluded.color",
+        params![tag.id, tag.name, tag.color],
+    )?;
+    conn.execute(
+        "insert or ignore into skill_tags(skill_id, tag_id) values(?1, ?2)",
+        params![skill_id, tag.id],
+    )?;
+    Ok(())
+}
+
+fn classify_updates(conn: &Connection, ids: &[String]) -> AppResult<Vec<ClassifySkillUpdate>> {
+    let mut updates = Vec::with_capacity(ids.len());
+    for id in ids {
+        updates.push(ClassifySkillUpdate {
+            id: id.clone(),
+            tags: load_tags_for_skill(conn, id)?,
+        });
+    }
+    Ok(updates)
+}
+
+fn read_skill_excerpt(dir: &str) -> String {
+    let content = match read_text_file(&Path::new(dir).join("SKILL.md")) {
+        Ok(file) => file.content,
+        Err(_) => return String::new(),
+    };
+    let (_, body) = parse_frontmatter(&content);
+    classify::clean_text(body, 800)
+}
+
+fn load_or_create_install_id(conn: &Connection) -> AppResult<String> {
+    let existing: Option<String> = conn
+        .query_row(
+            "select value from settings where key = 'classify_install_id'",
+            [],
+            |row| row.get(0),
+        )
+        .optional()?;
+    if let Some(id) = existing {
+        if (8..=64).contains(&id.len())
+            && id
+                .chars()
+                .all(|ch| ch.is_ascii_alphanumeric() || ch == '_' || ch == '-')
+        {
+            return Ok(id);
+        }
+    }
+    let id = Uuid::new_v4().simple().to_string();
+    conn.execute(
+        "insert into settings(key, value) values('classify_install_id', ?1)
+         on conflict(key) do update set value = excluded.value",
+        params![id],
+    )?;
+    Ok(id)
+}
+
+fn read_classify_gate() -> AppResult<String> {
+    let path = if let Some(path) = std::env::var_os("SKILLANVIL_CLASSIFY_GATE_FILE") {
+        PathBuf::from(path)
+    } else {
+        let dirs = directories::UserDirs::new()
+            .ok_or_else(|| AppError::Message("找不到分类服务的门禁文件。".into()))?;
+        let documents = dirs
+            .document_dir()
+            .ok_or_else(|| AppError::Message("找不到分类服务的门禁文件。".into()))?;
+        documents
+            .join("Codex")
+            .join("shared-credentials")
+            .join("skillanvil-classify-gate.txt")
+    };
+    let raw = fs::read_to_string(&path)
+        .map_err(|_| AppError::Message("找不到分类服务的门禁文件。".into()))?;
+    let token = raw.trim().to_ascii_lowercase();
+    if token.len() == 64 && token.chars().all(|ch| ch.is_ascii_hexdigit()) {
+        Ok(token)
+    } else {
+        Err(AppError::Message("分类服务的门禁无法使用。".into()))
+    }
+}
+
+async fn post_classify(token: &str, body: String) -> Result<ClassifyWire, ClassifyStop> {
+    let client = build_http_client("SkillAnvil", false).map_err(|_| ClassifyStop {
+        message: "分类服务暂时连不上，这次没写入标签。".into(),
+        message_error: true,
+    })?;
+    let response = client
+        .post(classify::CLASSIFY_URL)
+        .header(reqwest::header::AUTHORIZATION, format!("Bearer {token}"))
+        .header(reqwest::header::CONTENT_TYPE, "application/json")
+        .body(body)
+        .send()
+        .await
+        .map_err(|_| ClassifyStop {
+            message: "连不上分类服务，这次没写入标签。".into(),
+            message_error: true,
+        })?;
+    let status = response.status();
+    let bytes = read_response_limited(response, 64 * 1024)
+        .await
+        .map_err(|_| ClassifyStop {
+            message: "分类服务的响应无法读取，这次没写入标签。".into(),
+            message_error: true,
+        })?;
+    if status.is_success() {
+        return serde_json::from_slice(&bytes).map_err(|_| ClassifyStop {
+            message: "分类服务的响应无法读取，这次没写入标签。".into(),
+            message_error: true,
+        });
+    }
+    let code = serde_json::from_slice::<serde_json::Value>(&bytes)
+        .ok()
+        .and_then(|value| value.get("error")?.as_str().map(str::to_string))
+        .unwrap_or_default();
+    let (message, message_error) = match code.as_str() {
+        "rate_limited" => ("今天的自动归类数量到了上限，剩下的下次再试。", false),
+        "unauthorized" => ("分类服务没有接受这台电脑的请求。", true),
+        "not_configured" => ("分类服务还不能用。", true),
+        _ => ("自动归类这次没有完成，没写入的技能下次会再试。", true),
+    };
+    Err(ClassifyStop {
+        message: message.into(),
+        message_error,
+    })
 }
 
 #[tauri::command(async)]
@@ -2352,6 +3006,14 @@ fn init_db(path: &Path) -> AppResult<()> {
             tag_id text not null,
             primary key(skill_id, tag_id)
         );
+        create table if not exists skill_classify(
+            name text primary key,
+            origin text not null,
+            tag_id text,
+            confidence real,
+            model text,
+            updated_at text not null
+        );
         create table if not exists snapshots(
             id text primary key,
             skill_id text not null,
@@ -2887,6 +3549,7 @@ fn normalize_settings(mut settings: Settings) -> Settings {
             settings.shortcut = default_shortcut();
         }
     }
+    settings.custom_tags = upgrade_stock_tags(settings.custom_tags);
     if settings.custom_agents.is_empty() {
         settings.custom_agents = default_agent_configs();
         return settings;
@@ -2933,24 +3596,67 @@ fn default_settings() -> Settings {
     }
 }
 
+/// Preset catalog. Keep ids, names, colors, and order aligned with `defaultTags`
+/// in src/App.tsx. The original writing/coding/review ids stay stable.
 fn default_custom_tags() -> Vec<Tag> {
     vec![
-        Tag {
-            id: "writing".into(),
-            name: "写作".into(),
-            color: "#7dd3fc".into(),
-        },
-        Tag {
-            id: "coding".into(),
-            name: "开发".into(),
-            color: "#86efac".into(),
-        },
-        Tag {
-            id: "review".into(),
-            name: "审查".into(),
-            color: "#fcd34d".into(),
-        },
+        tag_preset("writing", "写作", "#7dd3fc"),
+        tag_preset("frontend", "前端", "#60a5fa"),
+        tag_preset("design", "设计", "#e879f9"),
+        tag_preset("image", "图像", "#fb7185"),
+        tag_preset("media", "音视频", "#f9a8d4"),
+        tag_preset("social", "社媒", "#fb923c"),
+        tag_preset("coding", "开发", "#86efac"),
+        tag_preset("qa", "测试", "#2dd4bf"),
+        tag_preset("review", "审查", "#fcd34d"),
+        tag_preset("security", "安全", "#fca5a5"),
+        tag_preset("release", "发布", "#bef264"),
+        tag_preset("skills", "技能", "#d8b4fe"),
+        tag_preset("research", "研究", "#22d3ee"),
+        tag_preset("documents", "文档", "#cbd5e1"),
+        tag_preset("data", "数据", "#fde68a"),
+        tag_preset("knowledge", "知识", "#a78bfa"),
+        tag_preset("thinking", "思维", "#818cf8"),
+        tag_preset("business", "商业", "#fdba74"),
+        tag_preset("collab", "协作", "#67e8f9"),
+        tag_preset("game", "游戏", "#d9f99d"),
     ]
+}
+
+fn tag_preset(id: &str, name: &str, color: &str) -> Tag {
+    Tag {
+        id: id.into(),
+        name: name.into(),
+        color: color.into(),
+    }
+}
+
+/// Installs that still have the untouched original trio get the full preset
+/// catalog. A renamed, added, or deleted tag means the list is the user's.
+fn upgrade_stock_tags(tags: Vec<Tag>) -> Vec<Tag> {
+    if !is_stock_tag_trio(&tags) {
+        return tags;
+    }
+    let mut presets = default_custom_tags();
+    for preset in &mut presets {
+        if let Some(existing) = tags.iter().find(|tag| tag.id == preset.id) {
+            preset.color = existing.color.clone();
+        }
+    }
+    presets
+}
+
+fn is_stock_tag_trio(tags: &[Tag]) -> bool {
+    tags.len() == 3
+        && tags
+            .iter()
+            .any(|tag| tag.id == "writing" && tag.name == "写作")
+        && tags
+            .iter()
+            .any(|tag| tag.id == "coding" && tag.name == "开发")
+        && tags
+            .iter()
+            .any(|tag| tag.id == "review" && tag.name == "审查")
 }
 
 fn default_theme() -> String {
@@ -4235,6 +4941,55 @@ mod tests {
         assert_eq!(agent.categories.len(), 1);
         assert_eq!(agent.categories[0].id, "cat-1");
         assert_eq!(agent.categories[0].skill_names, vec!["blog-post-writer"]);
+    }
+
+    #[test]
+    fn stock_tag_trio_upgrades_to_preset_catalog() {
+        let mut settings = default_settings();
+        settings.custom_tags = vec![
+            tag_preset("review", "审查", "#fcd34d"),
+            tag_preset("writing", "写作", "#111111"),
+            tag_preset("coding", "开发", "#86efac"),
+        ];
+        let normalized = normalize_settings(settings);
+        let ids: Vec<_> = normalized
+            .custom_tags
+            .iter()
+            .map(|tag| tag.id.as_str())
+            .collect();
+        assert!(ids.contains(&"frontend"));
+        assert!(ids.contains(&"security"));
+        assert_eq!(ids.len(), default_custom_tags().len());
+        assert_eq!(
+            normalized
+                .custom_tags
+                .iter()
+                .find(|tag| tag.id == "writing")
+                .unwrap()
+                .color,
+            "#111111"
+        );
+    }
+
+    #[test]
+    fn customized_tags_are_not_replaced_by_presets() {
+        let mut settings = default_settings();
+        settings.custom_tags = vec![tag_preset("writing", "文案", "#7dd3fc")];
+        let normalized = normalize_settings(settings);
+        assert_eq!(normalized.custom_tags.len(), 1);
+        assert_eq!(normalized.custom_tags[0].name, "文案");
+    }
+
+    #[test]
+    fn preset_tags_have_unique_ids() {
+        let tags = default_custom_tags();
+        let mut ids: Vec<_> = tags.iter().map(|tag| tag.id.as_str()).collect();
+        ids.sort_unstable();
+        ids.dedup();
+        assert_eq!(ids.len(), tags.len());
+        assert!(tags
+            .iter()
+            .all(|tag| !tag.name.is_empty() && tag.color.starts_with('#')));
     }
 
     fn insert_test_skill(conn: &Connection, id: &str) {
