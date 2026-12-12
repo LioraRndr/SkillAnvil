@@ -1,0 +1,22 @@
+name: Agent support · 适配新工具或纠正目录
+description: Suggest a client, directory or logo. 补充客户端、路径或图标。
+body:
+  - type: input
+    id: client
+    attributes:
+      label: Agent, version and OS · 工具、版本与系统
+      placeholder: MiniMax Code / CLI / macOS
+    validations:
+      required: true
+  - type: textarea
+    id: request
+    attributes:
+      label: What should SkillAnvil recognize? · 希望支持什么？
+      description: Distinguish personal and project roots. Use ~ instead of your username. 请区分个人与项目目录，用 ~ 代替真实用户路径。
+    validations:
+      required: true
+  - type: input
+    id: source
+    attributes:
+      label: Official docs or source · 官方说明或源码链接
+      placeholder: https://…

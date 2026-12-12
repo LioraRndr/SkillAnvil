@@ -36,8 +36,8 @@
       ".claude/skills",
       ".codex/skills"
     ],
-    "loading": "启动时自动发现，按任务加载。远端和 Cloud Agent 需提交项目技能或使用 Cursor 的同步功能。",
-    "docs": "https://prod.cursor.com/docs/skills",
+    "loading": "Agents Window 读取 .cursor 和 .agents 目录。同名技能及 .claude、.codex 兼容目录以当前客户端为准。",
+    "docs": "https://docs.grok.com/build/agents-window/skills",
     "status": "native",
     "enabled": false,
     "flatSync": true
@@ -76,7 +76,7 @@
       ".codex/skills"
     ],
     "loading": "启动时发现并按需读取；可用 $技能名。共享目录与旧 Codex 目录并列扫描，远端运行需在对应环境安装。",
-    "docs": "https://developers.openai.com/codex/skills",
+    "docs": "https://learn.chatgpt.com/docs/build-skills",
     "status": "native",
     "enabled": true,
     "flatSync": false,
@@ -113,13 +113,15 @@
     "tier": 1,
     "icon": "antigravity",
     "paths": [
-      "~/.gemini/antigravity-cli/skills"
+      "~/.gemini/antigravity-cli/skills",
+      "~/.gemini/config/skills",
+      "~/.gemini/skills"
     ],
     "projectPaths": [
       ".agents/skills",
       ".agent/skills"
     ],
-    "loading": "CLI 的全局目录独立于 IDE；启动时转成 /技能名，插件技能由 agy plugin 管理。",
+    "loading": "CLI 也读取全局 .gemini/config/skills 和 .gemini/skills。启动时转成 /技能名，插件技能由 agy plugin 管理。",
     "docs": "https://antigravity.google/docs/skills",
     "status": "native",
     "enabled": false,
@@ -140,8 +142,8 @@
       ".windsurf/skills",
       ".agents/skills"
     ],
-    "loading": "Cascade 按需读取，支持 @技能名；旧 Windsurf 目录继续兼容。这些本地目录不代表 Devin 云端可见。",
-    "docs": "https://docs.devin.ai/desktop/cascade/skills",
+    "loading": "Devin Local 读取 .devin、.agents 和旧版 .windsurf 项目目录。原 Windsurf 用户目录仅作兼容扫描，云端环境单独管理。",
+    "docs": "https://docs.devin.ai/desktop/devin-local/customizations",
     "status": "native",
     "enabled": false,
     "flatSync": true
@@ -154,12 +156,14 @@
     "paths": [
       "$XDG_CONFIG_HOME/devin/skills",
       "~/.codeium/windsurf/skills",
-      "~/.agents/skills"
+      "~/.agents/skills",
+      "~/.kiro/skills"
     ],
     "projectPaths": [
       ".devin/skills",
       ".windsurf/skills",
-      ".agents/skills"
+      ".agents/skills",
+      ".kiro/skills"
     ],
     "loading": "CLI 支持 SKILL.md；Windows 原生全局配置使用 APPDATA，Windsurf 其他发布通道目录可手动添加。",
     "docs": "https://docs.devin.ai/cli/extensibility/skills/overview",
@@ -169,7 +173,8 @@
     "pathsWindows": [
       "$APPDATA/devin/skills",
       "~/.codeium/windsurf/skills",
-      "~/.agents/skills"
+      "~/.agents/skills",
+      "~/.kiro/skills"
     ]
   },
   {
@@ -245,7 +250,7 @@
       ".agents/skills"
     ],
     "loading": "递归发现 SKILL.md，按需 read；用 /skill:名称 显式调用，/reload 刷新。额外路径由 settings 或 --skill 指定。",
-    "docs": "https://github.com/badlogic/pi-mono/blob/main/packages/coding-agent/docs/skills.md",
+    "docs": "https://github.com/earendil-works/pi/blob/main/packages/coding-agent/docs/skills.md",
     "status": "native",
     "enabled": false,
     "flatSync": false
@@ -307,7 +312,7 @@
       ".claude/skills"
     ],
     "loading": "Skills 扩展按需加载；当前推荐 .agents，旧配置目录兼容。Recipe 与 SKILL.md 是不同的机制。",
-    "docs": "https://github.com/block/goose/blob/main/documentation/docs/guides/context-engineering/using-skills.md",
+    "docs": "https://github.com/aaif-goose/goose/blob/main/documentation/docs/guides/context-engineering/using-skills.md",
     "status": "native",
     "enabled": false,
     "flatSync": true,
@@ -344,7 +349,8 @@
       "~/.copilot/skills",
       "~/.factory/skills",
       "~/.github/skills",
-      "~/.opencode/skills"
+      "~/.opencode/skills",
+      "~/.kiro/skills"
     ],
     "projectPaths": [
       ".agents/skills",
@@ -353,7 +359,11 @@
       ".codex/skills",
       ".cursor/skills",
       ".gemini/skills",
-      ".copilot/skills"
+      ".copilot/skills",
+      ".factory/skills",
+      ".github/skills",
+      ".opencode/skills",
+      ".kiro/skills"
     ],
     "loading": "按 cwd 向仓库根发现，支持 /技能名。自动解析同名技能时全局优先；本机文件不会作为 Warp Drive 云对象同步。",
     "docs": "https://docs.warp.dev/agents/capabilities/skills",
@@ -389,12 +399,14 @@
     "tier": 2,
     "icon": "qwen",
     "paths": [
-      "~/.qwen/skills"
+      "~/.qwen/skills",
+      "~/.agents/skills"
     ],
     "projectPaths": [
-      ".qwen/skills"
+      ".qwen/skills",
+      ".agents/skills"
     ],
-    "loading": "Skill 工具按需读取，/skills 打开列表与启用开关，/技能名 显式运行；name 和 description 必填。",
+    "loading": "使用 /skills 查看，/技能名 显式运行。个人目录中 .qwen 优先于 .agents。",
     "docs": "https://qwenlm.github.io/qwen-code-docs/en/users/features/skills/",
     "status": "native",
     "enabled": false,
@@ -434,7 +446,7 @@
     "projectPaths": [
       ".kiro/skills"
     ],
-    "loading": "当前 IDE/CLI 按需读取，项目优先；旧 CLI 自定义 Agent 需在 resources 中配置 skill:// 路径。云端只使用仓库技能。",
+    "loading": "IDE 和 CLI 读取 .kiro/skills。CLI 3.7.1 起也支持 .agents/skills，需要共享目录时请选择 Kiro CLI。",
     "docs": "https://kiro.dev/docs/skills/",
     "status": "native",
     "enabled": true,
@@ -469,7 +481,7 @@
       ".trae/skills"
     ],
     "loading": "国内版用户目录为 .trae-cn，项目目录仍是 .trae；名称含中文的 IDE 技能不能直接被 CLI 识别。",
-    "docs": "https://docs.trae.cn/cli_skills",
+    "docs": "https://docs.trae.cn/work_skills",
     "status": "native",
     "enabled": false,
     "flatSync": true
@@ -487,8 +499,8 @@
       ".traecli/skills",
       ".trae/skills"
     ],
-    "loading": "CLI 原生目录为 .traecli，兼容国内 IDE 目录。创建或更新后重启，再用 /skills 检查。",
-    "docs": "https://docs.trae.cn/cli_skills",
+    "loading": "TraeCode CLI 2.0 用 /skills 管理技能。保留旧版目录以便迁移，新版本请核对实际位置。",
+    "docs": "https://docs.trae.cn/cli_tools-and-extensions",
     "status": "native",
     "enabled": false,
     "flatSync": true
@@ -522,7 +534,7 @@
       ".codebuddy/skills"
     ],
     "loading": "CLI 自动按任务调用，支持项目、用户和插件技能；插件更新用 /reload-plugins。CLI 的 CODEBUDDY_CONFIG_DIR 可改全局目录，请补入实际路径。WorkBuddy 是独立产品。",
-    "docs": "https://www.codebuddy.ai/docs/cli/skills",
+    "docs": "https://www.codebuddy.cn/docs/cli/skills",
     "status": "native",
     "enabled": false,
     "flatSync": true
@@ -624,12 +636,14 @@
     "tier": 3,
     "icon": "openclaw",
     "paths": [
-      "~/.openclaw/skills"
+      "~/.openclaw/skills",
+      "~/.agents/skills"
     ],
     "projectPaths": [
-      "skills"
+      "skills",
+      ".agents/skills"
     ],
-    "loading": "通用 Agent：workspace/skills 优先于用户和内置技能；还会按依赖与配置过滤。自定义 workspace 必须添加真实 skills 路径。",
+    "loading": "默认状态目录下也读取 ~/.agents/skills。自定义 workspace 和独立 profile 请核对真实路径。",
     "docs": "https://docs.openclaw.ai/tools/skills",
     "status": "native",
     "enabled": false,
@@ -648,7 +662,7 @@
       ".agents/skills"
     ],
     "loading": "原生目录递归加载；共享目录需配置 skills.external_dirs。项目技能要通过信任检查，各 profile 的 HERMES_HOME 独立。",
-    "docs": "https://hermes-agent.nousresearch.com/docs/user-guide/features/skills/",
+    "docs": "https://hermesagent.com/docs/user-guide/features/skills/",
     "status": "native",
     "enabled": false,
     "flatSync": false,
@@ -665,7 +679,8 @@
       "~/.zcode/skills"
     ],
     "projectPaths": [
-      ".zcode/skills"
+      ".zcode/skills",
+      ".agents/skills"
     ],
     "loading": "在设置中刷新并启用，自动匹配描述；支持复制或符号链接导入。远端 SSH/WSL 需要 Sync Skill。",
     "docs": "https://zcode.z.ai/en/docs/skill",
@@ -680,8 +695,8 @@
     "icon": "workbuddy",
     "paths": [],
     "projectPaths": [],
-    "loading": "官方确认内置技能、社区导入及自然语言创建。尚未找到稳定的自动扫描目录说明；请从客户端技能栏导入，并以实际安装位置配置自定义 Agent。",
-    "docs": "https://www.codebuddy.ai/docs/zh/workbuddy/From-Beginner-to-Expert-Guide/Practice-Cases/Create-Skills",
+    "loading": "市场与云端技能请从客户端技能栏导入。管理个人文件夹请选择 WorkBuddy 本地。",
+    "docs": "https://www.workbuddy.cn/docs/workbuddy/From-Beginner-to-Expert-Guide/FAQ",
     "status": "import",
     "enabled": false,
     "flatSync": true
@@ -697,7 +712,7 @@
     "projectPaths": [
       ".roo/skills"
     ],
-    "loading": "保留旧版目录管理；模式相关技能需添加真实 skills-<mode> 路径。项目维护状态与最新客户端能力需单独核对。",
+    "loading": "原仓库已归档。保留旧版目录管理，模式相关技能需添加实际的 skills-<mode> 路径。",
     "docs": "https://github.com/RooCodeInc/Roo-Code",
     "status": "native",
     "enabled": false,
@@ -706,5 +721,829 @@
       "~/.roo/skills",
       "~/.roo-code/skills"
     ]
+  },
+  {
+    "id": "minimax-code",
+    "name": "MiniMax Code",
+    "tier": 1,
+    "icon": "mcode",
+    "paths": [
+      "$MINIMAX_DATA_DIR/skills",
+      "~/.claude/skills",
+      "~/.codex/skills",
+      "~/.agents/skills"
+    ],
+    "projectPaths": [
+      ".minimax/skills",
+      ".claude/skills",
+      ".agents/skills"
+    ],
+    "loading": "桌面版与 mcode 默认共用 ~/.minimax/skills。外部技能可在客户端禁用。使用 --profile 时请手动指定对应的数据目录。",
+    "docs": "https://github.com/MiniMax-AI/minimax-code/blob/main/packages/local-runtime/src/skills/roots.ts",
+    "status": "native",
+    "enabled": false,
+    "flatSync": true
+  },
+  {
+    "id": "kiro-cli",
+    "name": "Kiro CLI",
+    "tier": 2,
+    "icon": "kiro",
+    "paths": [
+      "~/.kiro/skills",
+      "~/.agents/skills"
+    ],
+    "projectPaths": [
+      ".kiro/skills",
+      ".agents/skills"
+    ],
+    "loading": "CLI 3.7.1 起也读取共享目录，同一作用域内 .kiro 优先。与 Kiro IDE 共用主目录。",
+    "docs": "https://kiro.dev/docs/skills/",
+    "status": "native",
+    "enabled": false,
+    "flatSync": true
+  },
+  {
+    "id": "amp",
+    "name": "Amp",
+    "tier": 2,
+    "icon": "amp",
+    "paths": [
+      "$XDG_CONFIG_HOME/agents/skills",
+      "~/.agents/skills",
+      "$XDG_CONFIG_HOME/amp/skills",
+      "~/.claude/skills"
+    ],
+    "projectPaths": [
+      ".agents/skills",
+      ".claude/skills"
+    ],
+    "loading": "同名技能按目录优先级选取。可在 Amp 中执行 thread: reload configuration 重新加载。",
+    "docs": "https://ampcode.com/docs/customize/skills",
+    "status": "native",
+    "enabled": false,
+    "flatSync": true
+  },
+  {
+    "id": "augment",
+    "name": "Augment",
+    "tier": 2,
+    "icon": "augment",
+    "paths": [
+      "~/.augment/skills",
+      "~/.claude/skills",
+      "~/.agents/skills"
+    ],
+    "projectPaths": [
+      ".augment/skills",
+      ".claude/skills",
+      ".agents/skills"
+    ],
+    "loading": "个人 .augment 目录优先，同时支持 Claude 和共享目录。",
+    "docs": "https://docs.augmentcode.com/cli/skills",
+    "status": "native",
+    "enabled": false,
+    "flatSync": true
+  },
+  {
+    "id": "droid",
+    "name": "Factory Droid",
+    "tier": 2,
+    "icon": "factory",
+    "paths": [
+      "~/.factory/skills",
+      "~/.agents/skills",
+      "~/.agent/skills"
+    ],
+    "projectPaths": [
+      ".factory/skills",
+      ".agents/skills",
+      ".agent/skills"
+    ],
+    "loading": "优先写入 Factory 个人目录。项目下也可以按子目录放置技能。",
+    "docs": "https://docs.factory.com/harness/skills",
+    "status": "native",
+    "enabled": false,
+    "flatSync": true
+  },
+  {
+    "id": "mistral-vibe",
+    "name": "Mistral Vibe",
+    "tier": 2,
+    "icon": "mistral",
+    "paths": [
+      "$VIBE_HOME/skills",
+      "~/.agents/skills"
+    ],
+    "projectPaths": [
+      ".vibe/skills",
+      ".agents/skills"
+    ],
+    "loading": "在受信任的项目中也会加载项目技能。自定义搜索路径以实际配置为准。",
+    "docs": "https://docs.mistral.ai/vibe/code/cli/skills",
+    "status": "native",
+    "enabled": false,
+    "flatSync": true
+  },
+  {
+    "id": "zed",
+    "name": "Zed",
+    "tier": 2,
+    "icon": "zed",
+    "paths": [
+      "~/.agents/skills"
+    ],
+    "projectPaths": [
+      ".agents/skills"
+    ],
+    "loading": "使用共享目录，写入后其他读取 .agents 的客户端也能看到。",
+    "docs": "https://zed.dev/docs/ai/skills",
+    "status": "native",
+    "enabled": false,
+    "flatSync": true
+  },
+  {
+    "id": "qoder-cn",
+    "name": "Qoder CN",
+    "tier": 3,
+    "icon": "qodercn",
+    "paths": [
+      "~/.qoder-cn/skills"
+    ],
+    "projectPaths": [
+      ".qoder/skills",
+      ".agents/skills"
+    ],
+    "loading": "个人技能与国际版分开，项目沿用 .qoder 目录。",
+    "docs": "https://docs.qoder.cn/user-guide/skills",
+    "status": "native",
+    "enabled": false,
+    "flatSync": true
+  },
+  {
+    "id": "lingma",
+    "name": "通义灵码 Lingma",
+    "tier": 3,
+    "icon": "lingma",
+    "paths": [
+      "~/.lingma/skills"
+    ],
+    "projectPaths": [
+      ".lingma/skills"
+    ],
+    "loading": "传统灵码目录。迁移到 Qoder CN 后请使用对应的个人目录。",
+    "docs": "https://help.aliyun.com/zh/lingma/guide-for-using-skills",
+    "status": "native",
+    "enabled": false,
+    "flatSync": true
+  },
+  {
+    "id": "workbuddy-local",
+    "name": "WorkBuddy 本地",
+    "tier": 3,
+    "icon": "workbuddy",
+    "paths": [
+      "~/.workbuddy/skills"
+    ],
+    "projectPaths": [
+      ".workbuddy/skills"
+    ],
+    "loading": "管理本地自定义技能。跨设备或云端使用时，请在技能页上传导入。",
+    "docs": "https://www.workbuddy.cn/docs/workbuddy/From-Beginner-to-Expert-Guide/FAQ",
+    "status": "native",
+    "enabled": false,
+    "flatSync": true
+  },
+  {
+    "id": "aider-desk",
+    "name": "AiderDesk",
+    "tier": 4,
+    "icon": "aiderdesk",
+    "paths": [
+      "~/.aider-desk/skills"
+    ],
+    "projectPaths": [
+      ".aider-desk/skills"
+    ],
+    "loading": "按 Vercel Skills 的安装约定提供。启用前请在客户端核对路径。",
+    "docs": "https://github.com/vercel-labs/skills/blob/d6a9216cb6f70efaec9906aa923dd4a3d4b1f5a3/src/agents/definitions.ts",
+    "status": "native",
+    "enabled": false,
+    "flatSync": true
+  },
+  {
+    "id": "astrbot",
+    "name": "AstrBot",
+    "tier": 4,
+    "icon": "astrbot",
+    "paths": [
+      "~/.astrbot/data/skills"
+    ],
+    "projectPaths": [
+      "data/skills"
+    ],
+    "loading": "按 Vercel Skills 的安装约定提供。启用前请在客户端核对路径。",
+    "docs": "https://github.com/vercel-labs/skills/blob/d6a9216cb6f70efaec9906aa923dd4a3d4b1f5a3/src/agents/definitions.ts",
+    "status": "native",
+    "enabled": false,
+    "flatSync": true
+  },
+  {
+    "id": "autohand-code",
+    "name": "Autohand Code CLI",
+    "tier": 4,
+    "icon": "autohandcode",
+    "paths": [
+      "~/.autohand/skills"
+    ],
+    "projectPaths": [
+      ".autohand/skills"
+    ],
+    "loading": "按 Vercel Skills 的安装约定提供。启用前请在客户端核对路径。",
+    "docs": "https://github.com/vercel-labs/skills/blob/d6a9216cb6f70efaec9906aa923dd4a3d4b1f5a3/src/agents/definitions.ts",
+    "status": "native",
+    "enabled": false,
+    "flatSync": true
+  },
+  {
+    "id": "bob",
+    "name": "IBM Bob",
+    "tier": 4,
+    "icon": "ibm",
+    "paths": [
+      "~/.bob/skills"
+    ],
+    "projectPaths": [
+      ".bob/skills"
+    ],
+    "loading": "按 Vercel Skills 的安装约定提供。启用前请在客户端核对路径。",
+    "docs": "https://github.com/vercel-labs/skills/blob/d6a9216cb6f70efaec9906aa923dd4a3d4b1f5a3/src/agents/definitions.ts",
+    "status": "native",
+    "enabled": false,
+    "flatSync": true
+  },
+  {
+    "id": "codearts-agent",
+    "name": "CodeArts Agent",
+    "tier": 4,
+    "icon": "huawei",
+    "paths": [
+      "~/.codeartsdoer/skills"
+    ],
+    "projectPaths": [
+      ".codeartsdoer/skills"
+    ],
+    "loading": "按 Vercel Skills 的安装约定提供。启用前请在客户端核对路径。",
+    "docs": "https://github.com/vercel-labs/skills/blob/d6a9216cb6f70efaec9906aa923dd4a3d4b1f5a3/src/agents/definitions.ts",
+    "status": "native",
+    "enabled": false,
+    "flatSync": true
+  },
+  {
+    "id": "codemaker",
+    "name": "Codemaker",
+    "tier": 4,
+    "icon": "codemaker",
+    "paths": [
+      "~/.codemaker/skills"
+    ],
+    "projectPaths": [
+      ".codemaker/skills"
+    ],
+    "loading": "按 Vercel Skills 的安装约定提供。启用前请在客户端核对路径。",
+    "docs": "https://github.com/vercel-labs/skills/blob/d6a9216cb6f70efaec9906aa923dd4a3d4b1f5a3/src/agents/definitions.ts",
+    "status": "native",
+    "enabled": false,
+    "flatSync": true
+  },
+  {
+    "id": "codestudio",
+    "name": "Code Studio",
+    "tier": 4,
+    "icon": "codestudio",
+    "paths": [
+      "~/.codestudio/skills"
+    ],
+    "projectPaths": [
+      ".codestudio/skills"
+    ],
+    "loading": "按 Vercel Skills 的安装约定提供。启用前请在客户端核对路径。",
+    "docs": "https://github.com/vercel-labs/skills/blob/d6a9216cb6f70efaec9906aa923dd4a3d4b1f5a3/src/agents/definitions.ts",
+    "status": "native",
+    "enabled": false,
+    "flatSync": true
+  },
+  {
+    "id": "command-code",
+    "name": "Command Code",
+    "tier": 4,
+    "icon": "commandcode",
+    "paths": [
+      "~/.commandcode/skills"
+    ],
+    "projectPaths": [
+      ".commandcode/skills"
+    ],
+    "loading": "按 Vercel Skills 的安装约定提供。启用前请在客户端核对路径。",
+    "docs": "https://github.com/vercel-labs/skills/blob/d6a9216cb6f70efaec9906aa923dd4a3d4b1f5a3/src/agents/definitions.ts",
+    "status": "native",
+    "enabled": false,
+    "flatSync": true
+  },
+  {
+    "id": "continue",
+    "name": "Continue",
+    "tier": 4,
+    "icon": "continue",
+    "paths": [
+      "~/.continue/skills"
+    ],
+    "projectPaths": [
+      ".continue/skills"
+    ],
+    "loading": "按 Vercel Skills 的安装约定提供。启用前请在客户端核对路径。",
+    "docs": "https://github.com/vercel-labs/skills/blob/d6a9216cb6f70efaec9906aa923dd4a3d4b1f5a3/src/agents/definitions.ts",
+    "status": "native",
+    "enabled": false,
+    "flatSync": true
+  },
+  {
+    "id": "cortex",
+    "name": "Cortex Code",
+    "tier": 4,
+    "icon": "snowflake",
+    "paths": [
+      "~/.snowflake/cortex/skills"
+    ],
+    "projectPaths": [
+      ".cortex/skills"
+    ],
+    "loading": "按 Vercel Skills 的安装约定提供。启用前请在客户端核对路径。",
+    "docs": "https://github.com/vercel-labs/skills/blob/d6a9216cb6f70efaec9906aa923dd4a3d4b1f5a3/src/agents/definitions.ts",
+    "status": "native",
+    "enabled": false,
+    "flatSync": true
+  },
+  {
+    "id": "crush",
+    "name": "Crush",
+    "tier": 4,
+    "icon": "crush",
+    "paths": [
+      "~/.config/crush/skills"
+    ],
+    "projectPaths": [
+      ".crush/skills"
+    ],
+    "loading": "按 Vercel Skills 的安装约定提供。启用前请在客户端核对路径。",
+    "docs": "https://github.com/vercel-labs/skills/blob/d6a9216cb6f70efaec9906aa923dd4a3d4b1f5a3/src/agents/definitions.ts",
+    "status": "native",
+    "enabled": false,
+    "flatSync": true
+  },
+  {
+    "id": "deepagents",
+    "name": "Deep Agents",
+    "tier": 4,
+    "icon": "langchain",
+    "paths": [
+      "~/.deepagents/agent/skills"
+    ],
+    "projectPaths": [
+      ".agents/skills"
+    ],
+    "loading": "按 Vercel Skills 的安装约定提供。启用前请在客户端核对路径。",
+    "docs": "https://github.com/vercel-labs/skills/blob/d6a9216cb6f70efaec9906aa923dd4a3d4b1f5a3/src/agents/definitions.ts",
+    "status": "native",
+    "enabled": false,
+    "flatSync": true
+  },
+  {
+    "id": "dexto",
+    "name": "Dexto",
+    "tier": 4,
+    "icon": "dexto",
+    "paths": [
+      "~/.agents/skills"
+    ],
+    "projectPaths": [
+      ".agents/skills"
+    ],
+    "loading": "按 Vercel Skills 的安装约定提供。启用前请在客户端核对路径。此目录由多个工具共享，写入会影响其他读取它的客户端。",
+    "docs": "https://github.com/vercel-labs/skills/blob/d6a9216cb6f70efaec9906aa923dd4a3d4b1f5a3/src/agents/definitions.ts",
+    "status": "native",
+    "enabled": false,
+    "flatSync": true
+  },
+  {
+    "id": "firebender",
+    "name": "Firebender",
+    "tier": 4,
+    "icon": "firebender",
+    "paths": [
+      "~/.firebender/skills"
+    ],
+    "projectPaths": [
+      ".agents/skills"
+    ],
+    "loading": "按 Vercel Skills 的安装约定提供。启用前请在客户端核对路径。",
+    "docs": "https://github.com/vercel-labs/skills/blob/d6a9216cb6f70efaec9906aa923dd4a3d4b1f5a3/src/agents/definitions.ts",
+    "status": "native",
+    "enabled": false,
+    "flatSync": true
+  },
+  {
+    "id": "forgecode",
+    "name": "ForgeCode",
+    "tier": 4,
+    "icon": "forgecode",
+    "paths": [
+      "~/.forge/skills"
+    ],
+    "projectPaths": [
+      ".forge/skills"
+    ],
+    "loading": "按 Vercel Skills 的安装约定提供。启用前请在客户端核对路径。",
+    "docs": "https://github.com/vercel-labs/skills/blob/d6a9216cb6f70efaec9906aa923dd4a3d4b1f5a3/src/agents/definitions.ts",
+    "status": "native",
+    "enabled": false,
+    "flatSync": true
+  },
+  {
+    "id": "fx",
+    "name": "fx",
+    "tier": 4,
+    "icon": "fx",
+    "paths": [
+      "~/.agents/skills"
+    ],
+    "projectPaths": [
+      ".agents/skills"
+    ],
+    "loading": "按 Vercel Skills 的安装约定提供。启用前请在客户端核对路径。此目录由多个工具共享，写入会影响其他读取它的客户端。",
+    "docs": "https://github.com/vercel-labs/skills/blob/d6a9216cb6f70efaec9906aa923dd4a3d4b1f5a3/src/agents/definitions.ts",
+    "status": "native",
+    "enabled": false,
+    "flatSync": true
+  },
+  {
+    "id": "inference-sh",
+    "name": "inference.sh",
+    "tier": 4,
+    "icon": "inferencesh",
+    "paths": [
+      "~/.inferencesh/skills"
+    ],
+    "projectPaths": [
+      ".inferencesh/skills"
+    ],
+    "loading": "按 Vercel Skills 的安装约定提供。启用前请在客户端核对路径。",
+    "docs": "https://github.com/vercel-labs/skills/blob/d6a9216cb6f70efaec9906aa923dd4a3d4b1f5a3/src/agents/definitions.ts",
+    "status": "native",
+    "enabled": false,
+    "flatSync": true
+  },
+  {
+    "id": "jazz",
+    "name": "Jazz",
+    "tier": 4,
+    "icon": "jazz",
+    "paths": [
+      "~/.jazz/skills"
+    ],
+    "projectPaths": [
+      ".jazz/skills"
+    ],
+    "loading": "按 Vercel Skills 的安装约定提供。启用前请在客户端核对路径。",
+    "docs": "https://github.com/vercel-labs/skills/blob/d6a9216cb6f70efaec9906aa923dd4a3d4b1f5a3/src/agents/definitions.ts",
+    "status": "native",
+    "enabled": false,
+    "flatSync": true
+  },
+  {
+    "id": "iflow-cli",
+    "name": "iFlow CLI",
+    "tier": 4,
+    "icon": "iflowcli",
+    "paths": [
+      "~/.iflow/skills"
+    ],
+    "projectPaths": [
+      ".iflow/skills"
+    ],
+    "loading": "按 Vercel Skills 的安装约定提供。启用前请在客户端核对路径。",
+    "docs": "https://github.com/vercel-labs/skills/blob/d6a9216cb6f70efaec9906aa923dd4a3d4b1f5a3/src/agents/definitions.ts",
+    "status": "native",
+    "enabled": false,
+    "flatSync": true
+  },
+  {
+    "id": "kimchi",
+    "name": "Kimchi",
+    "tier": 4,
+    "icon": "kimchi",
+    "paths": [
+      "~/.config/kimchi/harness/skills"
+    ],
+    "projectPaths": [
+      ".kimchi/skills"
+    ],
+    "loading": "按 Vercel Skills 的安装约定提供。启用前请在客户端核对路径。",
+    "docs": "https://github.com/vercel-labs/skills/blob/d6a9216cb6f70efaec9906aa923dd4a3d4b1f5a3/src/agents/definitions.ts",
+    "status": "native",
+    "enabled": false,
+    "flatSync": true
+  },
+  {
+    "id": "kode",
+    "name": "Kode",
+    "tier": 4,
+    "icon": "kode",
+    "paths": [
+      "~/.kode/skills"
+    ],
+    "projectPaths": [
+      ".kode/skills"
+    ],
+    "loading": "按 Vercel Skills 的安装约定提供。启用前请在客户端核对路径。",
+    "docs": "https://github.com/vercel-labs/skills/blob/d6a9216cb6f70efaec9906aa923dd4a3d4b1f5a3/src/agents/definitions.ts",
+    "status": "native",
+    "enabled": false,
+    "flatSync": true
+  },
+  {
+    "id": "loaf",
+    "name": "Loaf",
+    "tier": 4,
+    "icon": "loaf",
+    "paths": [
+      "~/.agents/skills"
+    ],
+    "projectPaths": [
+      ".agents/skills"
+    ],
+    "loading": "按 Vercel Skills 的安装约定提供。启用前请在客户端核对路径。此目录由多个工具共享，写入会影响其他读取它的客户端。",
+    "docs": "https://github.com/vercel-labs/skills/blob/d6a9216cb6f70efaec9906aa923dd4a3d4b1f5a3/src/agents/definitions.ts",
+    "status": "native",
+    "enabled": false,
+    "flatSync": true
+  },
+  {
+    "id": "mcpjam",
+    "name": "MCPJam",
+    "tier": 4,
+    "icon": "mcpjam",
+    "paths": [
+      "~/.mcpjam/skills"
+    ],
+    "projectPaths": [
+      ".mcpjam/skills"
+    ],
+    "loading": "按 Vercel Skills 的安装约定提供。启用前请在客户端核对路径。",
+    "docs": "https://github.com/vercel-labs/skills/blob/d6a9216cb6f70efaec9906aa923dd4a3d4b1f5a3/src/agents/definitions.ts",
+    "status": "native",
+    "enabled": false,
+    "flatSync": true
+  },
+  {
+    "id": "moxby",
+    "name": "Moxby",
+    "tier": 4,
+    "icon": "moxby",
+    "paths": [
+      "~/.moxby/skills"
+    ],
+    "projectPaths": [
+      ".moxby/skills"
+    ],
+    "loading": "按 Vercel Skills 的安装约定提供。启用前请在客户端核对路径。",
+    "docs": "https://github.com/vercel-labs/skills/blob/d6a9216cb6f70efaec9906aa923dd4a3d4b1f5a3/src/agents/definitions.ts",
+    "status": "native",
+    "enabled": false,
+    "flatSync": true
+  },
+  {
+    "id": "mux",
+    "name": "Mux",
+    "tier": 4,
+    "icon": "mux",
+    "paths": [
+      "~/.mux/skills"
+    ],
+    "projectPaths": [
+      ".mux/skills"
+    ],
+    "loading": "按 Vercel Skills 的安装约定提供。启用前请在客户端核对路径。",
+    "docs": "https://github.com/vercel-labs/skills/blob/d6a9216cb6f70efaec9906aa923dd4a3d4b1f5a3/src/agents/definitions.ts",
+    "status": "native",
+    "enabled": false,
+    "flatSync": true
+  },
+  {
+    "id": "ona",
+    "name": "Ona",
+    "tier": 4,
+    "icon": "ona",
+    "paths": [
+      "~/.ona/skills"
+    ],
+    "projectPaths": [
+      ".ona/skills"
+    ],
+    "loading": "按 Vercel Skills 的安装约定提供。启用前请在客户端核对路径。",
+    "docs": "https://github.com/vercel-labs/skills/blob/d6a9216cb6f70efaec9906aa923dd4a3d4b1f5a3/src/agents/definitions.ts",
+    "status": "native",
+    "enabled": false,
+    "flatSync": true
+  },
+  {
+    "id": "posit-assistant",
+    "name": "Posit Assistant",
+    "tier": 4,
+    "icon": "posit",
+    "paths": [
+      "~/.posit/assistant/skills"
+    ],
+    "projectPaths": [
+      ".posit/assistant/skills"
+    ],
+    "loading": "按 Vercel Skills 的安装约定提供。启用前请在客户端核对路径。",
+    "docs": "https://github.com/vercel-labs/skills/blob/d6a9216cb6f70efaec9906aa923dd4a3d4b1f5a3/src/agents/definitions.ts",
+    "status": "native",
+    "enabled": false,
+    "flatSync": true
+  },
+  {
+    "id": "replit",
+    "name": "Replit",
+    "tier": 4,
+    "icon": "replit",
+    "paths": [
+      "$XDG_CONFIG_HOME/agents/skills"
+    ],
+    "projectPaths": [
+      ".agents/skills"
+    ],
+    "loading": "按 Vercel Skills 的安装约定提供。启用前请在客户端核对路径。此目录由多个工具共享，写入会影响其他读取它的客户端。",
+    "docs": "https://github.com/vercel-labs/skills/blob/d6a9216cb6f70efaec9906aa923dd4a3d4b1f5a3/src/agents/definitions.ts",
+    "status": "native",
+    "enabled": false,
+    "flatSync": true
+  },
+  {
+    "id": "reasonix",
+    "name": "Reasonix",
+    "tier": 4,
+    "icon": "reasonix",
+    "paths": [
+      "~/.reasonix/skills"
+    ],
+    "projectPaths": [
+      ".reasonix/skills"
+    ],
+    "loading": "按 Vercel Skills 的安装约定提供。启用前请在客户端核对路径。",
+    "docs": "https://github.com/vercel-labs/skills/blob/d6a9216cb6f70efaec9906aa923dd4a3d4b1f5a3/src/agents/definitions.ts",
+    "status": "native",
+    "enabled": false,
+    "flatSync": true,
+    "pathsWindows": [
+      "$APPDATA/reasonix/skills"
+    ]
+  },
+  {
+    "id": "rovodev",
+    "name": "Rovo Dev",
+    "tier": 4,
+    "icon": "atlassian",
+    "paths": [
+      "~/.rovodev/skills"
+    ],
+    "projectPaths": [
+      ".rovodev/skills"
+    ],
+    "loading": "按 Vercel Skills 的安装约定提供。启用前请在客户端核对路径。",
+    "docs": "https://github.com/vercel-labs/skills/blob/d6a9216cb6f70efaec9906aa923dd4a3d4b1f5a3/src/agents/definitions.ts",
+    "status": "native",
+    "enabled": false,
+    "flatSync": true
+  },
+  {
+    "id": "sarvam-code",
+    "name": "Sarvam Code",
+    "tier": 4,
+    "icon": "sarvamcode",
+    "paths": [
+      "~/.agents/skills"
+    ],
+    "projectPaths": [
+      ".agents/skills"
+    ],
+    "loading": "按 Vercel Skills 的安装约定提供。启用前请在客户端核对路径。此目录由多个工具共享，写入会影响其他读取它的客户端。",
+    "docs": "https://github.com/vercel-labs/skills/blob/d6a9216cb6f70efaec9906aa923dd4a3d4b1f5a3/src/agents/definitions.ts",
+    "status": "native",
+    "enabled": false,
+    "flatSync": true
+  },
+  {
+    "id": "tabnine-cli",
+    "name": "Tabnine CLI",
+    "tier": 4,
+    "icon": "tabninecli",
+    "paths": [
+      "~/.tabnine/agent/skills"
+    ],
+    "projectPaths": [
+      ".tabnine/agent/skills"
+    ],
+    "loading": "按 Vercel Skills 的安装约定提供。启用前请在客户端核对路径。",
+    "docs": "https://github.com/vercel-labs/skills/blob/d6a9216cb6f70efaec9906aa923dd4a3d4b1f5a3/src/agents/definitions.ts",
+    "status": "native",
+    "enabled": false,
+    "flatSync": true
+  },
+  {
+    "id": "terramind",
+    "name": "Terramind",
+    "tier": 4,
+    "icon": "terramind",
+    "paths": [
+      "~/.terramind/skills"
+    ],
+    "projectPaths": [
+      ".terramind/skills"
+    ],
+    "loading": "按 Vercel Skills 的安装约定提供。启用前请在客户端核对路径。",
+    "docs": "https://github.com/vercel-labs/skills/blob/d6a9216cb6f70efaec9906aa923dd4a3d4b1f5a3/src/agents/definitions.ts",
+    "status": "native",
+    "enabled": false,
+    "flatSync": true
+  },
+  {
+    "id": "tinycloud",
+    "name": "Tinycloud",
+    "tier": 4,
+    "icon": "tinycloud",
+    "paths": [
+      "~/.tinycloud/skills"
+    ],
+    "projectPaths": [
+      ".tinycloud/skills"
+    ],
+    "loading": "按 Vercel Skills 的安装约定提供。启用前请在客户端核对路径。",
+    "docs": "https://github.com/vercel-labs/skills/blob/d6a9216cb6f70efaec9906aa923dd4a3d4b1f5a3/src/agents/definitions.ts",
+    "status": "native",
+    "enabled": false,
+    "flatSync": true
+  },
+  {
+    "id": "neovate",
+    "name": "Neovate",
+    "tier": 4,
+    "icon": "neovate",
+    "paths": [
+      "~/.neovate/skills"
+    ],
+    "projectPaths": [
+      ".neovate/skills"
+    ],
+    "loading": "按 Vercel Skills 的安装约定提供。启用前请在客户端核对路径。",
+    "docs": "https://github.com/vercel-labs/skills/blob/d6a9216cb6f70efaec9906aa923dd4a3d4b1f5a3/src/agents/definitions.ts",
+    "status": "native",
+    "enabled": false,
+    "flatSync": true
+  },
+  {
+    "id": "pochi",
+    "name": "Pochi",
+    "tier": 4,
+    "icon": "pochi",
+    "paths": [
+      "~/.pochi/skills"
+    ],
+    "projectPaths": [
+      ".pochi/skills"
+    ],
+    "loading": "按 Vercel Skills 的安装约定提供。启用前请在客户端核对路径。",
+    "docs": "https://github.com/vercel-labs/skills/blob/d6a9216cb6f70efaec9906aa923dd4a3d4b1f5a3/src/agents/definitions.ts",
+    "status": "native",
+    "enabled": false,
+    "flatSync": true
+  },
+  {
+    "id": "adal",
+    "name": "AdaL",
+    "tier": 4,
+    "icon": "adal",
+    "paths": [
+      "~/.adal/skills"
+    ],
+    "projectPaths": [
+      ".adal/skills"
+    ],
+    "loading": "按 Vercel Skills 的安装约定提供。启用前请在客户端核对路径。",
+    "docs": "https://github.com/vercel-labs/skills/blob/d6a9216cb6f70efaec9906aa923dd4a3d4b1f5a3/src/agents/definitions.ts",
+    "status": "native",
+    "enabled": false,
+    "flatSync": true
   }
 ]

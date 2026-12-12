@@ -84,6 +84,8 @@ impl ProbeContext {
             ".npm-global/bin",
             ".npm/bin",
             ".kimi-code/bin",
+            ".minimax-code/bin",
+            ".minimax-code",
             ".opencode/bin",
             ".antigravity/antigravity/bin",
             ".hermes/hermes-agent/.venv/bin",
@@ -516,6 +518,24 @@ mod tests {
             .all(|agent| agent.status != "installed" && !agent.can_enable));
         assert_eq!(entry(&report, "qwen-code").status, "configured");
         assert_eq!(entry(&report, "github-copilot").status, "notFound");
+    }
+
+    #[test]
+    fn mcode_and_kiro_cli_require_their_own_installation_evidence() {
+        let fixture = Fixture::new();
+        let context = fixture.context();
+        let settings = super::super::default_settings();
+        fixture.file(".agents/skills/demo/SKILL.md", "example");
+        fixture.file("bin/minimax.exe", "different CLI");
+        let report = detect_with(&context, &settings);
+        assert!(!entry(&report, "minimax-code").can_enable);
+        assert!(!entry(&report, "zed").can_enable);
+        fixture.file("bin/mcode.cmd", "mcode launcher");
+        fixture.file("bin/kiro-cli.exe", "kiro-cli");
+        let report = detect_with(&context, &settings);
+        assert!(entry(&report, "minimax-code").can_enable);
+        assert!(entry(&report, "kiro-cli").can_enable);
+        assert!(!entry(&report, "kiro").can_enable);
     }
 
     #[test]

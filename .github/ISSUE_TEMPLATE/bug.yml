@@ -1,0 +1,28 @@
+name: Bug report · 问题反馈
+description: Report a reproducible problem. 请告诉我们如何复现问题。
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Issues are public. Remove keys, personal paths, private skill text and identifying screenshots.
+        这里的内容会公开。请先隐去密钥、个人路径、私有 Skill 内容和截图中的敏感信息。
+  - type: input
+    id: environment
+    attributes:
+      label: SkillAnvil version and OS · 版本与系统
+      placeholder: v0.3.0 / Windows 11 x64
+    validations:
+      required: true
+  - type: textarea
+    id: steps
+    attributes:
+      label: How to reproduce · 复现步骤
+      description: Use a small example that can be shared publicly. 可用虚构的示例目录。
+    validations:
+      required: true
+  - type: textarea
+    id: result
+    attributes:
+      label: Expected and actual results · 预期与实际结果
+    validations:
+      required: true
