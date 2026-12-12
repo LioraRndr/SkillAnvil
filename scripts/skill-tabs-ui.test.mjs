@@ -118,7 +118,8 @@ try {
   await page.locator(".tab-bar .home-tab").click();
   await card("pdf").click();
   await page.waitForTimeout(600);
-  await page.locator(".nav-section.grow .agent-name", { hasText: "codex" }).first().click();
+  await page.getByRole("button", { name: "Agents", exact: true }).click();
+  await page.locator(".nav-section.agent-nav .agent-name", { hasText: "codex" }).first().click();
   await card("pdf").click();
   await page.waitForTimeout(600);
   assert.equal(await tabs.count(), 3);

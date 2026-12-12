@@ -11,6 +11,39 @@ geminicli-color.svg, pi.svg, qwen-color.svg, grok.svg.
 Existing LobeHub brand icons are also covered by the notice below.
 The npm tarball's SHA-512 integrity was verified before extracting selected SVGs.
 
+Catalog refresh (2026-12-12)
+LobeHub @lobehub/icons-static-svg 1.107.0 (MIT, license below):
+huaweicloud-color, ibm, langchain-color, mistral-color, qwen-color,
+replit-color, snowflake-color.
+Simple Icons 16.40.0 (CC0): atlassian, posit, zedindustries.
+Both npm archives checked against registry SHA-512 integrity.
+https://simpleicons.org/
+Product marks from their websites (local SVGs may normalize viewBox and color):
+devin-color.svg https://devin.ai/favicon.svg
+amp.svg https://ampcode.com/favicon.svg?v=2
+cline.svg https://cline.bot/assets/branding/logos/cline-icon-dark.svg
+qoder-color.svg https://qoder.com/favIcon.svg
+lingma.png https://img.alicdn.com/imgextra/i1/O1CN01BN6Jtc1lCfJNviV7H_!!6000000004783-2-tps-134-133.png
+zcode.png https://zcode.z.ai/apple-icon.png?v=20260707-transparent
+mcode.png https://code.minimax.io/assets/logo/favicon_v2.png?v=7
+qcn.png https://docs.qoder.cn/favicon.png
+factory.svg https://factory.com/favicon.svg
+augment.svg https://www.augmentcode.com/favicon.svg
+workbuddy.svg https://assets.workbuddy.cn/web/workbuddy/5be26cfd913638ae96eb8a40f563b6db02c68f77/assets/logo.svg
+
+autohandcode.svg https://autohand.ai/favicon.svg
+commandcode.svg https://commandcode.ai/favicon/2024/safari-pinned-tab.svg
+continue.png https://continue.dev/favicon.png
+dexto.svg https://www.dexto.ai/favicon.svg
+forgecode.svg https://forgecode.dev/shared/brand/favicon.svg
+iflowcli.png https://cli.iflow.cn/img/favicon.ico
+kimchi.png https://kimchi.dev/favicon.png
+mcpjam.png https://www.mcpjam.com/icon.png
+ona.svg https://ona.com/ona-dark-favicon.svg
+sarvamcode.svg https://www.sarvam.ai/favicon.svg
+pochi.png https://app.getpochi.com/logo192.png
+Local two-letter tiles identify compatibility presets without verified marks.
+
 Other product marks:
 aider.svg:
 https://github.com/Aider-AI/aider/blob/main/aider/website/assets/logo.svg
@@ -19,11 +52,6 @@ warp.svg:
 https://github.com/simple-icons/simple-icons/blob/develop/icons/warp.svg
 Simple Icons, CC0 1.0 Universal:
 https://github.com/simple-icons/simple-icons/blob/develop/LICENSE.md
-zcode.png:
-https://zcode.z.ai/images/hero-visual/zcode-logo@2x.png
-workbuddy.svg:
-https://download.codebuddy.cn/web/website/a156fee78f35e874d407848198e5f96a4cf383ef/assets/logo.svg
-This WorkBuddy asset is linked by https://www.codebuddy.cn/work
 
 LobeHub MIT License
 

@@ -1,7 +1,8 @@
 import { useState } from "react";
 import { Search, RefreshCcw, Check, ChevronRight } from "lucide-react";
 import { api } from "./api";
-import { agentIconMap, harnessById } from "./agentCatalog";
+import { AgentIcon } from "./AgentIcon";
+import { harnessById } from "./agentCatalog";
 import type { AgentInstallation, EnableInstalledAgentsResult, Settings } from "./types";
 
 const evidenceLabels = { command: "命令", application: "应用", extension: "插件", config: "配置目录" };
@@ -74,7 +75,7 @@ export function AgentInstallationPanel({ settings, onEnable }: {
             <label>
               <input type="checkbox" aria-label={`启用 ${agent.name}`} checked={enabled || selected.includes(agent.agentId)} disabled={busy || enabled || !agent.canEnable}
                 onChange={(event) => setSelectedIds((ids) => event.target.checked ? [...ids, agent.agentId] : ids.filter((id) => id !== agent.agentId))} />
-              {harness && <img src={agentIconMap[harness.icon]} className={`agent-icon ${["cline", "goose", "hermes", "kilo", "roo", "kimi", "cursor", "githubcopilot", "opencode", "pi", "grok", "aider", "warp"].includes(harness.icon) ? "agent-icon-mono" : ""}`} alt="" width={18} height={18} />}
+              {harness && <AgentIcon icon={harness.icon} size={18} />}
               <strong>{agent.name}</strong>
               <span>{enabled ? "已启用" : agent.canEnable ? "可启用" : harness?.status === "import" ? "客户端导入" : harness?.status === "manual" ? "手动读取" : "请先配置目录"}</span>
             </label>

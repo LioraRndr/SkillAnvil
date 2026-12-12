@@ -21,6 +21,7 @@ import {
   Home,
   Info,
   Languages,
+  Keyboard,
   Laptop,
   Library,
   Minus,
@@ -41,30 +42,12 @@ import {
   X
 } from "lucide-react";
 import skillanvilLogo from "./assets/skillanvil-logo.png";
-import { agentIconMap, harnessById, harnessCatalog, harnessGroups } from "./agentCatalog";
+import { AgentIcon } from "./AgentIcon";
+import { harnessById, harnessCatalog, harnessGroups } from "./agentCatalog";
 import { AgentInstallationPanel } from "./AgentInstallationPanel";
 import { MarkdownEditor } from "./MarkdownEditor";
 import { api } from "./api";
 import type { Agent, EnableInstalledAgentsResult, ProvenanceStatus, ReadFileResult, ScanIssue, Settings, Skill, SkillCategory, SkillFilter, SkillProvenance, Snapshot, SyncTargetStatus, Tag, TranslationConfig, UpdateInfo } from "./types";
-
-const MONO_AGENT_ICONS = new Set(["cline", "goose", "hermes", "kilo", "roo", "kimi", "cursor", "githubcopilot", "opencode", "pi", "grok", "aider", "warp"]);
-
-function AgentIcon({ icon, size = 16 }: { icon: string; size?: number }) {
-  const src = agentIconMap[icon];
-  if (src) {
-    return (
-      <img
-        src={src}
-        alt=""
-        className={`agent-icon ${MONO_AGENT_ICONS.has(icon) ? "agent-icon-mono" : ""}`}
-        style={{ width: size, height: size }}
-        width={size}
-        height={size}
-      />
-    );
-  }
-  return <FolderOpen size={size} />;
-}
 
 type ViewMode = "grid" | "list";
 type Pane = "skills" | "settings";
@@ -191,6 +174,7 @@ type Toast = { id: number; message: string; type: ToastType };
 let toastIdSeq = 0;
 
 const VIEW_MODE_KEY = "skillanvil.viewMode";
+const GUIDE_KEY = "skillanvil.quickStart.dismissed";
 
 function docKey(skillId: string, file: string) {
   return `${skillId}::${file}`;
@@ -243,6 +227,7 @@ export default function App() {
   const [scannedAgents, setAgents] = useState<Agent[]>([]);
   const [scannedSkills, setSkills] = useState<Skill[]>([]);
   const [booting, setBooting] = useState(true);
+  const [showGuide, setShowGuide] = useState(() => readStorage(GUIDE_KEY) !== "1");
   const [scanning, setScanning] = useState(false);
   const [filter, setFilter] = useState<SkillFilter>({});
   const [query, setQuery] = useState("");
@@ -839,6 +824,24 @@ export default function App() {
   function enterFolder(ref: FolderRef | null) {
     setOpenFolder(ref);
     window.requestAnimationFrame(() => pageScrollRef.current?.scrollTo({ top: 0 }));
+  }
+
+  function openPreferences(section: "agents" | "general") {
+    navigate({ pane: "settings" });
+    requestAnimationFrame(() => {
+      const panel = document.getElementById("settings-" + section);
+      panel?.scrollIntoView({ block: "start" });
+      const target = section === "agents" ? panel?.querySelector<HTMLElement>(".agent-installation-toolbar button") : panel;
+      target?.focus({ preventScroll: true });
+    });
+  }
+
+  function replayGuide() {
+    setQuery("");
+    setProvFilter("all");
+    navigate({ filter: {}, folder: null });
+    setShowGuide(true);
+    requestAnimationFrame(() => document.querySelector<HTMLElement>(".quick-start button")?.focus());
   }
 
   function onSearchChange(value: string) {
@@ -1806,6 +1809,19 @@ export default function App() {
     return (
       <div className="page" key={`scope:${filter.agentId ?? ""}:${filter.tagId ?? ""}:${filter.tagGroupId ?? ""}:${filter.starred ? 1 : 0}`}>
         <PageHead eyebrow={head.eyebrow} title={head.title} meta={head.meta} tools={overviewTools} />
+        {!booting && !error && showGuide && !query.trim() && !filter.agentId && !filter.tagId && !filter.tagGroupId && !filter.starred && provFilter === "all" && (
+          <QuickStart
+            empty={skills.length === 0}
+            shortcut={confirmedSettings.shortcut}
+            onSearch={() => searchRef.current?.focus()}
+            onSettings={openPreferences}
+            onDismiss={() => {
+              writeStorage(GUIDE_KEY, "1");
+              setShowGuide(false);
+              searchRef.current?.focus({ preventScroll: true });
+            }}
+          />
+        )}
         {booting ? (
           <SkeletonGrid listClass={listClass} />
         ) : empty ? (
@@ -1825,7 +1841,7 @@ export default function App() {
             </EmptyState>
           ) : (
             <EmptyState icon={<Sparkles size={22} />} title="没有发现 Skill" body="点击左下角「扫描」，或在设置中启用、添加 Agent 的 Skill 目录。">
-              <button className="btn" onClick={() => navigate({ pane: "settings" })}>打开 Agent 目录</button>
+              <button className="btn" onClick={() => openPreferences("agents")}>打开 Agent 目录</button>
             </EmptyState>
           )
         ) : (
@@ -2092,6 +2108,9 @@ export default function App() {
           </button>
           <button className={`ghost-button${isHome && pane === "settings" ? " active" : ""}`} onClick={() => navigate({ pane: "settings" })}>
             <SettingsIcon size={16} /> 设置
+          </button>
+          <button className="ghost-button" title="快速上手" aria-label="快速上手" onClick={replayGuide}>
+            <HelpCircle size={16} />
           </button>
         </div>
       </aside>
@@ -3238,6 +3257,37 @@ const SETTINGS_SECTIONS = [
   { id: "settings-about", label: "关于" },
 ];
 
+function QuickStart({ empty, shortcut, onSearch, onSettings, onDismiss }: {
+  empty: boolean;
+  shortcut: string;
+  onSearch: () => void;
+  onSettings: (section: "agents" | "general") => void;
+  onDismiss: () => void;
+}) {
+  const search = (
+    <button key="find" onClick={onSearch}>
+      <Search size={19} /><strong>找 Skill</strong>
+      <span><kbd>{isMacPlatform ? "⌘ K" : "Ctrl K"}</kbd> 搜名称或描述</span>
+    </button>
+  );
+  const agents = (
+    <button key="agents" onClick={() => onSettings("agents")}>
+      <FolderOpen size={19} /><strong>接入 Agent</strong>
+      <span>检测本机，按需启用</span>
+    </button>
+  );
+  return (
+    <section className="quick-start" aria-label="快速上手">
+      {empty ? [agents, search] : [search, agents]}
+      <button onClick={() => onSettings("general")}>
+        <Keyboard size={19} /><strong>随时唤起</strong>
+        <span>{shortcut ? <kbd>{shortcut.split("+").join(" + ")}</kbd> : "设置全局快捷键"}</span>
+      </button>
+      <button className="icon-btn" onClick={onDismiss} aria-label="关闭快速上手" title="关闭，可从侧栏重新打开"><X size={16} /></button>
+    </section>
+  );
+}
+
 function SettingsSection({ id, title, description, action, children, bodyClassName }: {
   id: string;
   title: string;
@@ -3247,7 +3297,7 @@ function SettingsSection({ id, title, description, action, children, bodyClassNa
   bodyClassName?: string;
 }) {
   return (
-    <section className="settings-section" id={id} aria-labelledby={`${id}-title`}>
+    <section className="settings-section" tabIndex={-1} id={id} aria-labelledby={`${id}-title`}>
       <header className="settings-section-head">
         <div>
           <h2 id={`${id}-title`}>{title}</h2>
@@ -3258,6 +3308,10 @@ function SettingsSection({ id, title, description, action, children, bodyClassNa
       <div className={bodyClassName ? `settings-card ${bodyClassName}` : "settings-card"}>{children}</div>
     </section>
   );
+}
+
+function agentSearchKey(text: string) {
+  return text.toLowerCase().replace(/[\s_-]+/g, "");
 }
 
 function SettingsPanel({ settings, onChange, onEnableAgents, agents, traceProgress, onTraceScoped, onShowProvenanceInfo, updateInfo, updateDismissed, onDismissUpdate }: {
@@ -3476,7 +3530,92 @@ function SettingsPanel({ settings, onChange, onEnableAgents, agents, traceProgre
   const directoryEntries = [
     ...settings.customAgents.map((agent) => ({ ...agent, tier: harnessById.get(agent.id)?.tier ?? 0 })),
     ...harnessCatalog.filter((entry) => entry.status !== "native").map((entry) => ({ ...entry, builtin: true, enabled: false })),
-  ].filter((entry) => `${entry.name} ${entry.paths.join(" ")} ${harnessById.get(entry.id)?.loading ?? ""}`.toLowerCase().includes(agentQuery.trim().toLowerCase()));
+  ].filter((entry) => {
+    const info = harnessById.get(entry.id);
+    return agentSearchKey([entry.name, entry.id, info?.icon, ...entry.paths, info?.loading].join(" ")).includes(agentSearchKey(agentQuery));
+  });
+  const agentDetails = (
+    <>
+        <Fold open={Boolean(selectedHarness)}>
+        {selectedHarness && <div className="agent-loading-guide">
+          <div className="agent-loading-guide-header"><strong>{selectedHarness.name}</strong><button type="button" className="link-button" onClick={() => void api.openUrl(selectedHarness.docs)}>{selectedHarness.tier === 4 ? "目录依据" : "官方说明"} ↗</button></div>
+          <p>{selectedHarness.loading}</p>
+          {selectedHarness.projectPaths.length > 0 && <p>项目目录：{selectedHarness.projectPaths.map((path) => <code key={path}>{path}</code>)}。将对应项目 Skill 目录的绝对路径添加到下方列表。</p>}
+          {selectedHarness.status === "native" && <p>同步后请在 Agent 中确认加载。云端、容器、SSH 和 WSL 使用各自环境的目录。</p>}
+        </div>}
+        </Fold>
+        <Fold open={Boolean(selectedAgent)}>
+        {selectedAgent && (
+          <div className="agent-detail">
+            <div className="agent-detail-header">
+              <span className="agent-detail-title"><AgentIcon icon={selectedAgent.icon || ""} size={18} /> <strong>{selectedAgent.name}</strong></span>
+              <div className="agent-detail-controls">
+                <label className="toggle-row">
+                  <input type="checkbox" className="switch" checked={selectedAgent.enabled} onChange={(event) => updateAgentConfig(selectedAgent.id, { enabled: event.target.checked })} />
+                  <span>启用</span>
+                </label>
+                {!selectedAgent.builtin && (
+                  <button className="btn btn-sm btn-danger remove-btn" onClick={() => removeCustomAgent(selectedAgent.id)}>移除</button>
+                )}
+              </div>
+            </div>
+            <div className="agent-detail-paths">
+              <label htmlFor={`agent-paths-${selectedAgent.id}`}>Skill 目录路径（每行一个，第一条为同步目标；支持 ~ 与内置路径变量）</label>
+              <textarea
+                id={`agent-paths-${selectedAgent.id}`}
+                value={selectedAgent.paths.join("\n")}
+                onChange={(event) => updateAgentConfig(selectedAgent.id, { paths: event.target.value.split(/\r?\n/).map((path) => path.trim()).filter(Boolean) })}
+                rows={Math.max(2, Math.min(4, selectedAgent.paths.length))}
+                spellCheck={false}
+              />
+            </div>
+            <div className="agent-detail-categories">
+              <div className="agent-detail-categories-header">
+                <label>Skill 子分类</label>
+                {addingCategoryForAgent === selectedAgent.id ? (
+                  <InlineInput placeholder="分类名称" compact onSubmit={(name) => addCategoryWithName(selectedAgent.id, name)} onCancel={() => setAddingCategoryForAgent(null)} />
+                ) : (
+                  <button className="btn btn-sm" onClick={() => setAddingCategoryForAgent(selectedAgent.id)}><Plus size={13} /> 添加分类</button>
+                )}
+              </div>
+              <div className="category-list">
+                {(selectedAgent.categories || []).length === 0 && <p className="muted-copy">暂无子分类。</p>}
+                {(selectedAgent.categories || []).map((cat) => (
+                  <div key={cat.id} className="category-item">
+                    {editingCategoryId === cat.id ? (
+                      <>
+                        <input
+                          className="tag-edit-input"
+                          value={editingCategoryName}
+                          autoFocus
+                          onChange={(e) => setEditingCategoryName(e.target.value)}
+                          onKeyDown={(e) => {
+                            if (e.key === "Enter") saveCategoryEdit(selectedAgent.id);
+                            if (e.key === "Escape") setEditingCategoryId(null);
+                          }}
+                          placeholder="分类名称"
+                        />
+                        <button className="btn btn-sm btn-primary" onClick={() => saveCategoryEdit(selectedAgent.id)}>保存</button>
+                        <button className="btn btn-sm btn-ghost" onClick={() => setEditingCategoryId(null)}>取消</button>
+                      </>
+                    ) : (
+                      <>
+                        <span className="category-dot" />
+                        <span className="category-name">{cat.name}</span>
+                        <span className="category-count">{cat.skillNames.length} 个 Skill</span>
+                        <button className="btn btn-sm btn-ghost" onClick={() => startEditCategory(cat)}>编辑</button>
+                        <button className="btn btn-sm btn-ghost btn-danger" onClick={() => deleteCategory(selectedAgent.id, cat.id)}>删除</button>
+                      </>
+                    )}
+                  </div>
+                ))}
+              </div>
+            </div>
+          </div>
+        )}
+        </Fold>
+    </>
+  );
   const updateResult = checkUpdateResult?.hasUpdate ? checkUpdateResult : !checkUpdateResult && updateInfo && !updateDismissed && updateInfo.hasUpdate ? updateInfo : null;
 
   return (
@@ -3767,7 +3906,7 @@ function SettingsPanel({ settings, onChange, onEnableAgents, agents, traceProgre
         <AgentInstallationPanel settings={settings} onEnable={onEnableAgents} />
         <label className="agent-directory-search">
           <Search size={15} />
-          <input aria-label="搜索 Agent" placeholder="搜索 Agent、路径或加载方式" value={agentQuery} onChange={(event) => setAgentQuery(event.target.value)} />
+          <input aria-label="搜索 Agent" placeholder="搜索 Agent、路径或加载方式" value={agentQuery} onChange={(event) => { setAgentQuery(event.target.value); setSelectedAgentId(null); }} />
         </label>
         {harnessGroups.map((group) => {
           const entries = directoryEntries.filter((entry) => entry.tier === group.tier);
@@ -3779,7 +3918,14 @@ function SettingsPanel({ settings, onChange, onEnableAgents, agents, traceProgre
             <button
               key={agent.id}
               className={`agent-chip ${selectedAgentId === agent.id ? "active" : ""} ${!agent.enabled ? "disabled" : ""}`}
-              onClick={() => setSelectedAgentId(selectedAgentId === agent.id ? null : agent.id)}
+              onClick={() => {
+                const nextId = selectedAgentId === agent.id ? null : agent.id;
+                setSelectedAgentId(nextId);
+                if (nextId) requestAnimationFrame(() => {
+                  const detail = document.querySelector(".agent-detail-header") ?? document.querySelector(".agent-loading-guide");
+                  detail?.scrollIntoView({ block: "nearest" });
+                });
+              }}
               title={harnessById.get(agent.id)?.loading ?? agent.name}
               aria-expanded={selectedAgentId === agent.id}
             >
@@ -3790,87 +3936,10 @@ function SettingsPanel({ settings, onChange, onEnableAgents, agents, traceProgre
             </button>
           ))}
             </div>
+            {entries.some((entry) => entry.id === selectedAgentId) && agentDetails}
           </div>;
         })}
         {directoryEntries.length === 0 && <p className="agent-directory-empty">没有匹配的 Agent。</p>}
-        <Fold open={Boolean(selectedHarness)}>
-        {selectedHarness && <div className="agent-loading-guide">
-          <div className="agent-loading-guide-header"><strong>{selectedHarness.name}</strong><button type="button" className="link-button" onClick={() => void api.openUrl(selectedHarness.docs)}>官方说明 ↗</button></div>
-          <p>{selectedHarness.loading}</p>
-          {selectedHarness.projectPaths.length > 0 && <p>项目目录：{selectedHarness.projectPaths.map((path) => <code key={path}>{path}</code>)}。将对应项目 Skill 目录的绝对路径添加到下方列表。</p>}
-          {selectedHarness.status === "native" && <p>同步后在 harness 的技能列表确认加载。云端、容器、SSH 和 WSL 使用各自环境的目录。</p>}
-        </div>}
-        </Fold>
-        <Fold open={Boolean(selectedAgent)}>
-        {selectedAgent && (
-          <div className="agent-detail">
-            <div className="agent-detail-header">
-              <span className="agent-detail-title"><AgentIcon icon={selectedAgent.icon || ""} size={18} /> <strong>{selectedAgent.name}</strong></span>
-              <div className="agent-detail-controls">
-                <label className="toggle-row">
-                  <input type="checkbox" className="switch" checked={selectedAgent.enabled} onChange={(event) => updateAgentConfig(selectedAgent.id, { enabled: event.target.checked })} />
-                  <span>启用</span>
-                </label>
-                {!selectedAgent.builtin && (
-                  <button className="btn btn-sm btn-danger remove-btn" onClick={() => removeCustomAgent(selectedAgent.id)}>移除</button>
-                )}
-              </div>
-            </div>
-            <div className="agent-detail-paths">
-              <label htmlFor={`agent-paths-${selectedAgent.id}`}>Skill 目录路径（每行一个，第一条为同步目标；支持 ~ 与内置路径变量）</label>
-              <textarea
-                id={`agent-paths-${selectedAgent.id}`}
-                value={selectedAgent.paths.join("\n")}
-                onChange={(event) => updateAgentConfig(selectedAgent.id, { paths: event.target.value.split(/\r?\n/).map((path) => path.trim()).filter(Boolean) })}
-                rows={Math.max(2, Math.min(4, selectedAgent.paths.length))}
-                spellCheck={false}
-              />
-            </div>
-            <div className="agent-detail-categories">
-              <div className="agent-detail-categories-header">
-                <label>Skill 子分类</label>
-                {addingCategoryForAgent === selectedAgent.id ? (
-                  <InlineInput placeholder="分类名称" compact onSubmit={(name) => addCategoryWithName(selectedAgent.id, name)} onCancel={() => setAddingCategoryForAgent(null)} />
-                ) : (
-                  <button className="btn btn-sm" onClick={() => setAddingCategoryForAgent(selectedAgent.id)}><Plus size={13} /> 添加分类</button>
-                )}
-              </div>
-              <div className="category-list">
-                {(selectedAgent.categories || []).length === 0 && <p className="muted-copy">暂无子分类。</p>}
-                {(selectedAgent.categories || []).map((cat) => (
-                  <div key={cat.id} className="category-item">
-                    {editingCategoryId === cat.id ? (
-                      <>
-                        <input
-                          className="tag-edit-input"
-                          value={editingCategoryName}
-                          autoFocus
-                          onChange={(e) => setEditingCategoryName(e.target.value)}
-                          onKeyDown={(e) => {
-                            if (e.key === "Enter") saveCategoryEdit(selectedAgent.id);
-                            if (e.key === "Escape") setEditingCategoryId(null);
-                          }}
-                          placeholder="分类名称"
-                        />
-                        <button className="btn btn-sm btn-primary" onClick={() => saveCategoryEdit(selectedAgent.id)}>保存</button>
-                        <button className="btn btn-sm btn-ghost" onClick={() => setEditingCategoryId(null)}>取消</button>
-                      </>
-                    ) : (
-                      <>
-                        <span className="category-dot" />
-                        <span className="category-name">{cat.name}</span>
-                        <span className="category-count">{cat.skillNames.length} 个 Skill</span>
-                        <button className="btn btn-sm btn-ghost" onClick={() => startEditCategory(cat)}>编辑</button>
-                        <button className="btn btn-sm btn-ghost btn-danger" onClick={() => deleteCategory(selectedAgent.id, cat.id)}>删除</button>
-                      </>
-                    )}
-                  </div>
-                ))}
-              </div>
-            </div>
-          </div>
-        )}
-        </Fold>
       </SettingsSection>
 
       <SettingsSection id="settings-about" title="关于" description="SkillAnvil 是一个本地优先的 Coding Agent Skill 工作台。">

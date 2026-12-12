@@ -3187,6 +3187,8 @@ fn expand_skill_root_with(
         ("GROK_HOME", ".grok"),
         ("HERMES_HOME", ".hermes"),
         ("KIMI_CODE_HOME", ".kimi-code"),
+        ("MINIMAX_DATA_DIR", ".minimax"),
+        ("VIBE_HOME", ".vibe"),
         ("APPDATA", "AppData/Roaming"),
     ];
     for (variable, fallback) in defaults {
@@ -3194,6 +3196,11 @@ fn expand_skill_root_with(
         if let Some(rest) = path.strip_prefix(&prefix) {
             let base = get_env(variable)
                 .filter(|value| !value.trim().is_empty())
+                .or_else(|| {
+                    (variable == "MINIMAX_DATA_DIR")
+                        .then(|| get_env("MAVIS_DATA_DIR"))
+                        .flatten()
+                })
                 .map(|value| PathBuf::from(expand_home_path(&value, home)))
                 .filter(|value| value.is_absolute())
                 .unwrap_or_else(|| home.join(fallback));
@@ -4309,7 +4316,7 @@ mod tests {
     #[test]
     fn catalog_only_registers_harnesses_with_native_roots() {
         let configs = default_agent_configs();
-        assert_eq!(configs.len(), 33);
+        assert_eq!(configs.len(), 80);
         assert!(!configs
             .iter()
             .any(|entry| entry.id == "aider" || entry.id == "workbuddy"));
@@ -4332,6 +4339,72 @@ mod tests {
                 .paths[0],
             "$XDG_CONFIG_HOME/opencode/skills"
         );
+    }
+
+    #[test]
+    fn expanded_catalog_preserves_existing_choices_and_shared_root_order() {
+        let mut settings = default_settings();
+        settings
+            .custom_agents
+            .retain(|agent| agent.id == "qwen-code");
+        let old = &mut settings.custom_agents[0];
+        old.enabled = true;
+        old.paths = vec!["~/team/skills".into(), "~/.qwen/skills".into()];
+        let upgraded = normalize_settings(settings);
+        let find = |id: &str| upgraded.custom_agents.iter().find(|a| a.id == id).unwrap();
+        assert!(find("qwen-code").enabled);
+        assert_eq!(find("qwen-code").paths, ["~/team/skills", "~/.qwen/skills"]);
+        for id in [
+            "minimax-code",
+            "kiro-cli",
+            "qoder-cn",
+            "workbuddy-local",
+            "zed",
+            "amp",
+            "droid",
+        ] {
+            assert!(!find(id).enabled);
+        }
+        assert_eq!(
+            find("minimax-code").paths,
+            [
+                "$MINIMAX_DATA_DIR/skills",
+                "~/.claude/skills",
+                "~/.codex/skills",
+                "~/.agents/skills"
+            ]
+        );
+        assert_eq!(find("kiro-cli").paths[0], find("kiro").paths[0]);
+        assert_eq!(find("workbuddy-local").paths[0], "~/.workbuddy/skills");
+        assert_eq!(find("qoder-cn").paths[0], "~/.qoder-cn/skills");
+        for windows in [true, false] {
+            let home = std::env::temp_dir().join("fake-home");
+            for agent in default_agent_configs_for_platform(windows) {
+                for path in agent.paths {
+                    let resolved = expand_skill_root_with(&path, &home, |_| None);
+                    assert!(Path::new(&resolved).starts_with(&home), "{path}");
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn minimax_prefers_data_dir_over_legacy_alias_and_rejects_relative_paths() {
+        let home = std::env::temp_dir().join("fake-home");
+        let root = "$MINIMAX_DATA_DIR/skills";
+        for (primary, legacy, expected) in [
+            (None, None, ".minimax"),
+            (Some("relative"), None, ".minimax"),
+            (None, Some("~/legacy"), "legacy"),
+            (Some("~/mcode"), Some("~/legacy"), "mcode"),
+        ] {
+            let result = expand_skill_root_with(root, &home, |key| match key {
+                "MINIMAX_DATA_DIR" => primary.map(String::from),
+                "MAVIS_DATA_DIR" => legacy.map(String::from),
+                _ => unreachable!(),
+            });
+            assert_eq!(PathBuf::from(result), home.join(expected).join("skills"));
+        }
     }
 
     #[test]

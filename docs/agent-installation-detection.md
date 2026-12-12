@@ -4,14 +4,14 @@
 
 ## 检测范围
 
-- 命令：本进程 PATH（最多 128 项）及常用的用户 bin、npm、Cargo、Bun 和 Kimi 安装目录。只检查本地绝对路径，不执行客户端、不访问账号或模型接口。
+- 命令：本进程 PATH（最多 128 项）及常用的用户 bin、npm、Cargo、Bun、MiniMax Code 和 Kimi 安装目录。只检查本地绝对路径，不执行客户端、不访问账号或模型接口。
 - 桌面应用：Windows 常见用户／系统安装位置、macOS Applications 内的应用包、部分 Linux 固定安装位置。macOS 包需有 Info.plist 和可执行文件；Unix 命令需有执行权限。
 - VS Code 系列插件：检查 `.vscode`、`.vscode-insiders`、`.cursor`、`.kiro`、`.trae`、`.trae-cn`、`.windsurf`、`.antigravity` 的 extensions。通过 package.json 的 publisher/name 与入口文件核验，排除 `.obsolete` 标记的版本；每个目录最多 512 项，每份清单最多 256 KiB。
 - 仅有品牌配置目录时显示「仅发现配置目录」，不会默认选中。共享 `.agents/skills` 与其他品牌的兼容路径不能作为安装证据。
 
-安装映射保存在 `src/agent-installations.json`，与 `src/agent-catalog.json` 的 35 个产品条目一一对应。命令、桌面包和插件是不同的证据；无需在本机安装全部产品来使用目录。
+安装映射保存在 `src/agent-installations.json`，与 `src/agent-catalog.json` 的[目录条目](agents.md)一一对应。命令、桌面包和插件是不同的证据；无需在本机安装全部产品来使用目录。
 
-当前有核验映射的 VS Code 插件包括 Claude Code、Codex、GitHub Copilot、Cline、Kilo、Roo 和 Zencoder。Qoder／CodeBuddy 的插件和 JetBrains 独立插件目录不通过推测的插件 ID 自动识别；相应 CLI 或常见桌面应用仍可检测。
+当前有核验映射的 VS Code 插件包括 Claude Code、Codex、GitHub Copilot、Cline、Augment、Kilo、Roo 和 Zencoder。Qoder／CodeBuddy 的插件和 JetBrains 独立插件目录不通过推测的插件 ID 自动识别；相应 CLI 或常见桌面应用仍可检测。
 
 ## 启用与数据保护
 

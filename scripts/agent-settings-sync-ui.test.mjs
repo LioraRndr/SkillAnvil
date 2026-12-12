@@ -53,7 +53,8 @@ try {
   page.on("pageerror", error => failures.push(error.message));
   await page.route("**/src/api.ts*", route => route.fulfill({ contentType: "application/javascript", body: fixture }));
   await page.goto(process.env.SKILLANVIL_UI_URL || "http://127.0.0.1:1420/", { waitUntil: "networkidle" });
-  const nav = page.locator(".nav-section.grow");
+  await page.getByRole("button", { name: "Agents", exact: true }).click();
+  const nav = page.locator(".nav-section.agent-nav");
   const qwen = nav.locator(".agent-name", { hasText: "Qwen Code" });
   await nav.locator(".agent-name", { hasText: "Claude Code" }).waitFor();
   await page.getByRole("button", { name: "设置", exact: true }).click();
@@ -99,6 +100,7 @@ try {
 
   // A manual edit queued during batch enable must keep the newly enabled flags from the batch response.
   await page.reload({ waitUntil: "networkidle" });
+  await page.getByRole("button", { name: "Agents", exact: true }).click();
   await page.getByRole("button", { name: "设置", exact: true }).click();
   await panel.getByRole("button", { name: "检测已安装 Agent", exact: true }).click();
   await page.evaluate(() => { window.__deferEnable = true; window.__deferScans = true; });
