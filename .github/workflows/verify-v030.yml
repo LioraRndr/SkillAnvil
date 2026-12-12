@@ -1,0 +1,170 @@
+name: v0.3.0 installer smoke tests
+on:
+  push:
+    branches: [codex/verify-v0.3.0-assets]
+permissions:
+  contents: read
+jobs:
+  startup:
+    permissions:
+      contents: write
+    timeout-minutes: 12
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [windows-latest, macos-latest, ubuntu-22.04]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - name: Download candidate for this platform
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: LioraRndr/SkillAnvil
+        run: |
+          set -euo pipefail
+          expected=64801b12ac9a405b4c0cf2b25f5cd6a28e34934a
+          actual="$(gh api repos/$GH_REPO/git/ref/tags/v0.3.0 --jq .object.sha)"
+          commit="$(gh api "repos/$GH_REPO/git/tags/$actual" --jq .object.sha)"
+          test "$commit" = "$expected"
+          test "$(gh release view v0.3.0 --json isDraft --jq .isDraft)" = true
+          cd "$RUNNER_TEMP"
+          mkdir -p skillanvil-assets
+          case "$RUNNER_OS" in
+            Windows) installers=(SkillAnvil_0.3.0_x64_en-US.msi SkillAnvil_0.3.0_x64-setup.exe) ;;
+            macOS) installers=(SkillAnvil_0.3.0_universal.dmg SkillAnvil_universal.app.tar.gz) ;;
+            Linux) installers=(SkillAnvil_0.3.0_amd64.deb SkillAnvil-0.3.0-1.x86_64.rpm SkillAnvil_0.3.0_amd64.AppImage) ;;
+          esac
+          download=yes
+          for attempt in {1..18}; do
+            assets="$(gh release view v0.3.0 --json assets --jq '.assets[].name')" || assets=''
+            download=yes
+            for file in "${installers[@]}"; do
+              if ! grep -Fxq "$file" <<< "$assets"; then download=no; fi
+            done
+            if [ "$download" = yes ]; then break; fi
+            sleep 12
+          done
+          test "$download" = yes
+          selectors=()
+          for file in "${installers[@]}"; do selectors+=(-p "$file"); done
+          gh release download v0.3.0 -D skillanvil-assets "${selectors[@]}"
+      - name: Install and launch Windows packages
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $assetDir = Join-Path $env:RUNNER_TEMP 'skillanvil-assets'
+          $nsis = Join-Path $assetDir 'SkillAnvil_0.3.0_x64-setup.exe'
+          $msi = Join-Path $assetDir 'SkillAnvil_0.3.0_x64_en-US.msi'
+          Get-FileHash -LiteralPath $nsis,$msi -Algorithm SHA256 | Select-Object Hash, Path
+          $db = Join-Path $env:LOCALAPPDATA 'SkillAnvil\SkillAnvil\data\skillanvil.sqlite3'
+          if (Test-Path -LiteralPath $db) { throw 'Expected a clean runner application profile' }
+          function Assert-Launch([string] $binary) {
+            if (-not (Test-Path -LiteralPath $binary -PathType Leaf)) { throw "Installed executable missing at $binary" }
+            $app = Start-Process -FilePath $binary -WindowStyle Hidden -PassThru
+            try {
+              for ($attempt = 0; $attempt -lt 20; $attempt++) {
+                $app.Refresh()
+                if ($app.HasExited) { throw "Application exited with $($app.ExitCode)" }
+                if (Test-Path -LiteralPath $db -PathType Leaf) { break }
+                Start-Sleep -Seconds 1
+              }
+              Start-Sleep -Seconds 2
+              $app.Refresh()
+              if ($app.HasExited -or -not (Test-Path -LiteralPath $db -PathType Leaf) -or -not $app.Responding) { throw 'Application did not initialize a local database' }
+              Write-Output "Installed application initialized and responded: $binary"
+            } finally {
+              if (-not $app.HasExited) {
+                [void]$app.CloseMainWindow()
+                if (-not $app.WaitForExit(2000)) { Stop-Process -Id $app.Id }
+              }
+            }
+          }
+          $nsisDir = Join-Path $env:RUNNER_TEMP 'skillanvil-nsis-install'
+          $setup = Start-Process -FilePath $nsis -ArgumentList @('/S', "/D=$nsisDir") -WindowStyle Hidden -Wait -PassThru
+          if ($setup.ExitCode -ne 0) { throw "NSIS install exited with $($setup.ExitCode)" }
+          Assert-Launch (Join-Path $nsisDir 'skillanvil.exe')
+          $uninstall = Start-Process -FilePath (Join-Path $nsisDir 'uninstall.exe') -ArgumentList '/S' -WindowStyle Hidden -Wait -PassThru
+          if ($uninstall.ExitCode -ne 0) { throw "NSIS uninstall exited with $($uninstall.ExitCode)" }
+          $msiDir = Join-Path $env:RUNNER_TEMP 'skillanvil-msi-install'
+          $args = '/i "' + $msi + '" /quiet /norestart INSTALLDIR="' + $msiDir + '"'
+          $setup = Start-Process -FilePath 'msiexec.exe' -ArgumentList $args -WindowStyle Hidden -Wait -PassThru
+          if ($setup.ExitCode -notin 0,3010) { throw "MSI install exited with $($setup.ExitCode)" }
+          $candidate = Get-Item -LiteralPath (Join-Path $msiDir 'skillanvil.exe'),(Join-Path $env:ProgramFiles 'SkillAnvil\skillanvil.exe'),(Join-Path $env:LOCALAPPDATA 'SkillAnvil\skillanvil.exe') -ErrorAction SilentlyContinue | Select-Object -First 1
+          if (-not $candidate) { throw 'MSI executable was not found' }
+          Assert-Launch $candidate.FullName
+      - name: Install and launch the macOS app
+        if: runner.os == 'macOS'
+        shell: bash
+        run: |
+          set -euo pipefail
+          assets="$RUNNER_TEMP/skillanvil-assets"
+          dmg="$assets/SkillAnvil_0.3.0_universal.dmg"
+          shasum -a 256 "$dmg" "$assets/SkillAnvil_universal.app.tar.gz"
+          mount="$RUNNER_TEMP/skillanvil-mounted"
+          mkdir -p "$mount"
+          hdiutil attach "$dmg" -mountpoint "$mount" -readonly -nobrowse
+          trap 'hdiutil detach "$mount"' EXIT
+          installed="$RUNNER_TEMP/SkillAnvil.app"
+          ditto "$mount/SkillAnvil.app" "$installed"
+          plist="$installed/Contents/Info.plist"
+          test "$(/usr/libexec/PlistBuddy -c 'Print CFBundleShortVersionString' "$plist")" = 0.3.0
+          name="$(/usr/libexec/PlistBuddy -c 'Print CFBundleExecutable' "$plist")"
+          binary="$installed/Contents/MacOS/$name"
+          arches="$(lipo -archs "$binary")"
+          [[ "$arches" == *arm64* && "$arches" == *x86_64* ]]
+          printf 'Universal architectures: %s\n' "$arches"
+          app_data="$HOME/Library/Application Support"
+          mkdir -p "$app_data"
+          test -z "$(find "$app_data" -name skillanvil.sqlite3 -print -quit)"
+          "$binary" >"$RUNNER_TEMP/skillanvil-macos.log" 2>&1 &
+          pid=$!
+          trap 'kill "$pid" 2>/dev/null || true; hdiutil detach "$mount"' EXIT
+          for attempt in {1..20}; do
+            if ! kill -0 "$pid" 2>/dev/null; then cat "$RUNNER_TEMP/skillanvil-macos.log"; exit 1; fi
+            db="$(find "$app_data" -name skillanvil.sqlite3 -print -quit)"
+            if [ -n "$db" ]; then break; fi
+            sleep 1
+          done
+          test -n "$db"
+          sleep 2
+          kill -0 "$pid"
+          printf 'Installed app initialized a local database and stayed running.\n'
+      - name: Install and launch Linux packages
+        if: runner.os == 'Linux'
+        shell: bash
+        run: |
+          set -euo pipefail
+          assets="$RUNNER_TEMP/skillanvil-assets"
+          deb="$assets/SkillAnvil_0.3.0_amd64.deb"
+          rpm="$assets/SkillAnvil-0.3.0-1.x86_64.rpm"
+          image="$assets/SkillAnvil_0.3.0_amd64.AppImage"
+          sha256sum "$deb" "$rpm" "$image"
+          test "$(dpkg-deb -f "$deb" Version)" = 0.3.0
+          test "$(dpkg-deb -f "$deb" Architecture)" = amd64
+          sudo apt-get update -qq
+          sudo apt-get install -y "$deb" xvfb rpm
+          test "$(rpm -qp --qf '%{VERSION} %{ARCH}' "$rpm")" = '0.3.0 x86_64'
+          smoke() {
+            local phase="$1"
+            shift
+            local root="$RUNNER_TEMP/skillanvil-$phase-profile"
+            mkdir -p "$root/data" "$root/config" "$root/cache"
+            set +e
+            XDG_DATA_HOME="$root/data" XDG_CONFIG_HOME="$root/config" XDG_CACHE_HOME="$root/cache" WEBKIT_DISABLE_DMABUF_RENDERER=1 \
+              timeout 12s xvfb-run -a "$@" >"$root/startup.log" 2>&1
+            local code=$?
+            set -e
+            if [ "$code" -ne 124 ] || [ -z "$(find "$root/data" -name skillanvil.sqlite3 -print -quit)" ]; then
+              cat "$root/startup.log"
+              printf 'Unexpected application exit status: %s\n' "$code"
+              return 1
+            fi
+            printf '%s initialized a local database and stayed running.\n' "$phase"
+          }
+          smoke deb /usr/bin/skillanvil
+          chmod u+x "$image"
+          mkdir -p "$RUNNER_TEMP/skillanvil-appimage"
+          cd "$RUNNER_TEMP/skillanvil-appimage"
+          "$image" --appimage-extract >/dev/null
+          smoke appimage "$PWD/squashfs-root/AppRun"
