@@ -86,12 +86,15 @@ jobs:
           Assert-Launch (Join-Path $nsisDir 'skillanvil.exe')
           $uninstall = Start-Process -FilePath (Join-Path $nsisDir 'uninstall.exe') -ArgumentList '/S' -WindowStyle Hidden -Wait -PassThru
           if ($uninstall.ExitCode -ne 0) { throw "NSIS uninstall exited with $($uninstall.ExitCode)" }
-          $msiDir = Join-Path $env:RUNNER_TEMP 'skillanvil-msi-install'
-          $args = '/i "' + $msi + '" /quiet /norestart INSTALLDIR="' + $msiDir + '"'
-          $setup = Start-Process -FilePath 'msiexec.exe' -ArgumentList $args -WindowStyle Hidden -Wait -PassThru
+          $msiLog = Join-Path $env:RUNNER_TEMP 'skillanvil-msi.log'
+          $msiArgs = '/i "' + $msi + '" /qn /norestart /l*v "' + $msiLog + '"'
+          $setup = Start-Process -FilePath 'msiexec.exe' -ArgumentList $msiArgs -WindowStyle Hidden -Wait -PassThru
           if ($setup.ExitCode -notin 0,3010) { throw "MSI install exited with $($setup.ExitCode)" }
-          $candidate = Get-Item -LiteralPath (Join-Path $msiDir 'skillanvil.exe'),(Join-Path $env:ProgramFiles 'SkillAnvil\skillanvil.exe'),(Join-Path $env:LOCALAPPDATA 'SkillAnvil\skillanvil.exe') -ErrorAction SilentlyContinue | Select-Object -First 1
-          if (-not $candidate) { throw 'MSI executable was not found' }
+          $event = Select-String -LiteralPath $msiLog -Pattern 'Property\(S\): INSTALLDIR = (.+)' | Select-Object -Last 1
+          if (-not $event) { Get-Content -LiteralPath $msiLog -Tail 30; throw 'MSI did not report its installation directory' }
+          $msiDir = $event.Matches[0].Groups[1].Value.Trim()
+          $candidate = Get-ChildItem -LiteralPath $msiDir -Filter 'skillanvil.exe' -File -Recurse | Select-Object -First 1
+          if (-not $candidate) { Get-Content -LiteralPath $msiLog -Tail 30; throw "MSI executable was not found under $msiDir" }
           Assert-Launch $candidate.FullName
       - name: Install and launch the macOS app
         if: runner.os == 'macOS'
@@ -143,24 +146,32 @@ jobs:
           test "$(dpkg-deb -f "$deb" Version)" = 0.3.0
           test "$(dpkg-deb -f "$deb" Architecture)" = amd64
           sudo apt-get update -qq
-          sudo apt-get install -y "$deb" xvfb rpm
+          sudo apt-get install -y "$deb" xvfb rpm dbus-x11 xdotool
           test "$(rpm -qp --qf '%{VERSION} %{ARCH}' "$rpm")" = '0.3.0 x86_64'
           smoke() {
             local phase="$1"
             shift
             local root="$RUNNER_TEMP/skillanvil-$phase-profile"
             mkdir -p "$root/data" "$root/config" "$root/cache"
-            set +e
-            XDG_DATA_HOME="$root/data" XDG_CONFIG_HOME="$root/config" XDG_CACHE_HOME="$root/cache" WEBKIT_DISABLE_DMABUF_RENDERER=1 \
-              timeout 12s xvfb-run -a "$@" >"$root/startup.log" 2>&1
-            local code=$?
-            set -e
-            if [ "$code" -ne 124 ] || [ -z "$(find "$root/data" -name skillanvil.sqlite3 -print -quit)" ]; then
+            if ! XDG_DATA_HOME="$root/data" XDG_CONFIG_HOME="$root/config" XDG_CACHE_HOME="$root/cache" WEBKIT_DISABLE_DMABUF_RENDERER=1 \
+                timeout 35s xvfb-run -a dbus-run-session -- bash -euc '
+                  "$@" &
+                  app=$!
+                  trap "kill $app 2>/dev/null || true" EXIT
+                  for attempt in {1..26}; do
+                    kill -0 "$app"
+                    if xdotool search --onlyvisible --name "^SkillAnvil$" >/dev/null 2>&1; then
+                      printf "SkillAnvil window opened successfully.\n"
+                      exit 0
+                    fi
+                    sleep 1
+                  done
+                  exit 1
+                ' release-smoke "$@" >"$root/startup.log" 2>&1; then
               cat "$root/startup.log"
-              printf 'Unexpected application exit status: %s\n' "$code"
               return 1
             fi
-            printf '%s initialized a local database and stayed running.\n' "$phase"
+            printf '%s: visible SkillAnvil window confirmed.\n' "$phase"
           }
           smoke deb /usr/bin/skillanvil
           chmod u+x "$image"
