@@ -1,63 +1,63 @@
-# SkillAnvil
+<p align="center">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="docs/media/wordmark-dark.png">
+    <img src="docs/media/wordmark.png" width="316" alt="SkillAnvil">
+  </picture>
+</p>
 
-**English** · [简体中文](README.zh-CN.md)
+<p align="center">
+  <strong>Find a skill by what it does, even if you forgot its name.</strong><br>
+  Search, edit and sync skills across Claude Code, Codex, Gemini CLI and more.
+</p>
 
-SkillAnvil is a Tauri 2 desktop workbench for managing local Coding Agent Skill
-directories. It scans the skill folders of agents like Claude Code, Codex,
-Antigravity, and others; lets you browse, edit, tag, clone, and sync skills
-across agents; tracks edit history with snapshots; traces a skill's upstream
-provenance against the public registry; and can translate a `SKILL.md` through
-your own OpenAI-compatible or Anthropic-native endpoint.
+<p align="center">
+  <a href="https://github.com/LioraRndr/SkillAnvil/releases/latest"><strong>Download for desktop ↓</strong></a>　·　
+  <a href="#quick-start">Quick start</a>　·　
+  <a href="docs/agents.md">Agents</a>　·　
+  <a href="README.zh-CN.md">简体中文</a>
+</p>
 
-## Features
+<picture>
+  <source media="(prefers-reduced-motion: reduce)" srcset="docs/media/library.png">
+  <img src="docs/media/find-and-sync.webp" width="100%" alt="Search for motion, find motion-kit and sync it from Claude Code to Codex and Gemini CLI.">
+</picture>
 
-- **Unified skill management** across many local Coding Agents from one window
-- **Markdown editing** with encoding-aware reads/writes (UTF-8, UTF-8 BOM, GBK)
-- **Cross-agent sync** with content-hash status (same / different / missing)
-- **Snapshots** of edits with one-click restore
-- **Provenance tracing** against the public skill registry, with content match
-- **BYO translation** (bring your own endpoint) with streaming output
-- **Tray + global shortcut** for instant access
+Windows · macOS · Linux　 /　 MIT　 /　 Built with Tauri 2 and Rust
+
+## Quick start
+
+1. **Scan your library.** Open Settings → Agent directories (设置 → Agent 目录). Detect installed agents and enable the ones you use. You can also add a project’s skill directory by its absolute path.
+2. **Search by intent.** Press <kbd>Ctrl</kbd> + <kbd>K</kbd> and type a word from a description. In the demo, searching for “动效” (motion) finds `motion-kit`. Select a tag to narrow the list.
+3. **Use it elsewhere.** Click **同步** on a card, compare the target copies, then confirm the destinations. The first configured directory for each agent is its sync target. Other tools may also read shared directories.
+
+Bring the app back from the tray with **Ctrl + Shift + K** or **⌘ + Shift + K** on macOS. Change the shortcut in Settings.
+
+## Open the whole skill
+
+Read and edit `SKILL.md` alongside its examples and scripts. Compare edits with a snapshot, restore an earlier version or look up a possible upstream repository.
+
+![SkillAnvil in light mode with the Markdown editor, file tree and sync status](docs/media/editor.png)
+
+The desktop UI is in Chinese. The demo uses the app’s frontend with sample skills and simulated local operations. The [agent directory](docs/agents.md) describes the source tree. See the [release notes](https://github.com/LioraRndr/SkillAnvil/releases/latest) for features included in the current installer.
 
 ## Installation
 
-Download the installer for your platform from the
-[Releases page](https://github.com/LioraRndr/SkillAnvil/releases):
+[Download the latest release](https://github.com/LioraRndr/SkillAnvil/releases/latest) and check the file against `SHA256SUMS.txt`. Windows builds are unsigned. macOS builds are unsigned and not notarized. If your OS warns you, verify the source and checksum before proceeding.
 
-| Platform | File |
-|----------|------|
-| macOS (Apple Silicon + Intel) | `SkillAnvil_<version>_universal.dmg` |
-| Windows | `SkillAnvil_<version>_x64-setup.exe` or `SkillAnvil_<version>_x64_en-US.msi` |
-| Linux | `SkillAnvil_<version>_amd64.AppImage`, `.deb`, or `.rpm` |
+| System | Choose |
+| --- | --- |
+| macOS · Apple silicon and Intel | Open the universal `.dmg` and drag SkillAnvil to Applications. |
+| Windows · x64 | Run the `x64-setup.exe` installer or use the `.msi` package. |
+| Linux · x86_64 | Choose the `.AppImage`, Debian `.deb` or RPM `.rpm` package. |
 
-> **Note:** release builds are not yet code-signed, so your OS will warn you the
-> first time you open the app. This is expected for unsigned software — the steps
-> below clear the warning.
+## Privacy & network
 
-### macOS
+Local search and editing work on your machine. Review these network features before scanning private skills.
 
-1. Open the DMG and drag **SkillAnvil** into **Applications**.
-2. The first launch is blocked with *"SkillAnvil is damaged and can't be opened"*
-   or *"cannot be opened because Apple cannot check it for malicious software."*
-   Clear the quarantine flag once, then open normally:
-
-   ```sh
-   xattr -dr com.apple.quarantine /Applications/SkillAnvil.app
-   ```
-
-   Alternatively, try to open it, then go to **System Settings → Privacy &
-   Security** and click **Open Anyway**.
-
-### Windows
-
-Run the `.exe` or `.msi`. If SmartScreen shows *"Windows protected your PC"*,
-click **More info → Run anyway**.
-
-### Linux
-
-- **AppImage:** `chmod +x SkillAnvil_*.AppImage`, then run it.
-- **deb:** `sudo apt install ./SkillAnvil_*_amd64.deb`
-- **rpm:** `sudo dnf install ./SkillAnvil-*.x86_64.rpm`
+- **Updates** query GitHub Releases on startup or on demand.
+- **Source lookup** can run automatically after scans. It sends skill names to the public skills.sh registry and may fetch candidate files from GitHub for local comparison. Settings can limit the lookup to one agent.
+- **Automatic tagging** requires separate access to the classification service. When configured, it can send an installation ID, skill names, descriptions and short body excerpts to `classify.sakisaki.top` after a scan. Manual tags work without this service.
+- **Translation** sends the text you choose to your configured model endpoint. Settings, including its API key, are stored in an unencrypted local SQLite database.
 
 ## Stack
 
@@ -143,22 +143,6 @@ from `src-tauri`.
 ## Encoding Rule
 
 Before editing an existing file, confirm its current encoding. File writes preserve the existing encoding when possible; unknown encodings or detected mojibake are rejected by the Rust file API.
-
-## Privacy & Network
-
-SkillAnvil is local-first. It only makes outbound network requests in these cases:
-
-- **Check for updates** — queries the GitHub Releases API for this repository.
-- **Provenance tracing** (user-initiated) — sends a skill's *name* to the public
-  registry (`skills.sh`) and may fetch a candidate `SKILL.md` from
-  `raw.githubusercontent.com` to compare content. No file contents are uploaded.
-- **Translation** (user-initiated, opt-in) — sends the document you choose to
-  translate to the endpoint you configure in Settings. Nothing is sent until you
-  fill in an endpoint, key, and model and trigger a translation.
-
-Your translation API key and all other settings are stored locally in an
-unencrypted SQLite database inside your OS application-data directory. Treat that
-file as you would any local credential store.
 
 ## License
 
