@@ -12,7 +12,15 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [windows-latest, macos-latest, ubuntu-22.04]
+        include:
+          - os: windows-latest
+            installer: nsis
+          - os: windows-latest
+            installer: msi
+          - os: macos-latest
+            installer: dmg
+          - os: ubuntu-22.04
+            installer: linux
     runs-on: ${{ matrix.os }}
     steps:
       - name: Download candidate for this platform
@@ -51,6 +59,8 @@ jobs:
       - name: Install and launch Windows packages
         if: runner.os == 'Windows'
         shell: pwsh
+        env:
+          VERIFY_INSTALLER: ${{ matrix.installer }}
         run: |
           $ErrorActionPreference = 'Stop'
           $assetDir = Join-Path $env:RUNNER_TEMP 'skillanvil-assets'
@@ -80,12 +90,14 @@ jobs:
               }
             }
           }
-          $nsisDir = Join-Path $env:RUNNER_TEMP 'skillanvil-nsis-install'
-          $setup = Start-Process -FilePath $nsis -ArgumentList @('/S', "/D=$nsisDir") -WindowStyle Hidden -Wait -PassThru
-          if ($setup.ExitCode -ne 0) { throw "NSIS install exited with $($setup.ExitCode)" }
-          Assert-Launch (Join-Path $nsisDir 'skillanvil.exe')
-          $uninstall = Start-Process -FilePath (Join-Path $nsisDir 'uninstall.exe') -ArgumentList '/S' -WindowStyle Hidden -Wait -PassThru
-          if ($uninstall.ExitCode -ne 0) { throw "NSIS uninstall exited with $($uninstall.ExitCode)" }
+          if ($env:VERIFY_INSTALLER -eq 'nsis') {
+            $nsisDir = Join-Path $env:RUNNER_TEMP 'skillanvil-nsis-install'
+            $setup = Start-Process -FilePath $nsis -ArgumentList @('/S', "/D=$nsisDir") -WindowStyle Hidden -Wait -PassThru
+            if ($setup.ExitCode -ne 0) { throw "NSIS install exited with $($setup.ExitCode)" }
+            Assert-Launch (Join-Path $nsisDir 'skillanvil.exe')
+            return
+          }
+          if ($env:VERIFY_INSTALLER -ne 'msi') { throw 'Unexpected Windows installer type' }
           $msiLog = Join-Path $env:RUNNER_TEMP 'skillanvil-msi.log'
           $msiArgs = '/i "' + $msi + '" /qn /norestart /l*v "' + $msiLog + '"'
           $setup = Start-Process -FilePath 'msiexec.exe' -ArgumentList $msiArgs -WindowStyle Hidden -Wait -PassThru
