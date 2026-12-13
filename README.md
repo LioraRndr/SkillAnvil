@@ -56,7 +56,7 @@ Local search and editing work on your machine. Review these network features bef
 
 - **Updates** query GitHub Releases on startup or on demand.
 - **Source lookup** can run automatically after scans. It sends skill names to the public skills.sh registry and may fetch candidate files from GitHub for local comparison. Settings can limit the lookup to one agent.
-- **Automatic tagging** requires separate access to the classification service. When configured, it can send an installation ID, skill names, descriptions and short body excerpts to `classify.sakisaki.top` after a scan. Manual tags work without this service.
+- **Cloud AI tagging** requires opt-in, including after upgrading from name-only tagging. SkillAnvil sends each eligible Skill name and up to 600 characters of its displayed description (the opening paragraph when metadata is missing) through `classify.sakisaki.top` to AIHubMix Jev via `aihubmix.com` or `api.inferera.com`. Check for sensitive information first. Masking is best effort. The proxy sees the IP and a random daily rate-limit ID, does not log the content, and does not train models on it. See [AIHubMix privacy policy](https://aihubmix.com/legal/privacy) for external processing. Old automatic results are reassessed once. Manual choices are preserved. The model can select Unknown if no category fits. Disable or retry under Settings → Tags.
 - **Translation** sends the text you choose to your configured model endpoint. Settings, including its API key, are stored in an unencrypted local SQLite database.
 
 ## Stack

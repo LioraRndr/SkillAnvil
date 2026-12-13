@@ -89,6 +89,7 @@ struct Skill {
     last_sync_commit: Option<String>,
     local_modified: bool,
     starred: bool,
+    classification_unknown: bool,
     tags: Vec<Tag>,
     files: Vec<SkillFile>,
     updated_at: String,
@@ -138,6 +139,16 @@ struct Settings {
     /// Agent id to scope automatic provenance tracing to; None/empty = all agents.
     #[serde(default, alias = "provenance_agent_id")]
     provenance_agent_id: Option<String>,
+    #[serde(default)]
+    cloud_classification: bool,
+    #[serde(default)]
+    cloud_classification_prompted: bool,
+    #[serde(default)]
+    cloud_details: bool,
+    /// Cloud preset ID -> existing user tag ID. Some(empty) also records that
+    /// the catalog was merged, so future explicit deletions are respected.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    cloud_tag_aliases: Option<HashMap<String, String>>,
     /// BYO translation endpoint (OpenAI-compatible or Anthropic-native).
     #[serde(default)]
     translation: TranslationConfig,
@@ -935,6 +946,7 @@ fn replace_skill_tags(conn: &mut Connection, skill_id: &str, tags: &[Tag]) -> Ap
 #[serde(rename_all = "camelCase")]
 struct ClassifySkillUpdate {
     id: String,
+    classification_unknown: bool,
     tags: Vec<Tag>,
 }
 
@@ -987,6 +999,7 @@ struct ClassifyCommit {
 
 #[derive(Deserialize)]
 struct ClassifyWire {
+    scope: String,
     model: Option<String>,
     #[serde(default)]
     results: Vec<ClassifyWireItem>,
@@ -1068,29 +1081,29 @@ async fn classify_skills(state: State<'_, AppState>) -> AppResult<ClassifyStep> 
             skipped: 0,
             failed: 0,
             busy: false,
-            stopped: false,
+            stopped: prepared.pending > 0,
             message: None,
             message_error: false,
             updates: prepared.updates,
         });
     }
-
-    let token = match read_classify_gate() {
-        Ok(token) => token,
-        Err(err) => {
-            return Ok(stopped_step(
-                prepared.total,
-                prepared.pending,
-                prepared.updates,
-                err.to_string(),
-                true,
-            ));
-        }
-    };
     let mut batch = prepared.batch;
     let body = classify::fit_request(&prepared.install_id, &mut batch);
     let allowed: HashSet<String> = batch.iter().map(|item| item.name.clone()).collect();
-    let response = match post_classify(&token, body).await {
+    let consent = load_settings(&state.db_path)?;
+    if !consent.cloud_classification
+        || !consent.cloud_details
+        || batch.iter().any(|s| s.description.is_none())
+    {
+        return Ok(stopped_step(
+            prepared.total,
+            prepared.pending,
+            prepared.updates,
+            "云端归类已关闭。".into(),
+            false,
+        ));
+    }
+    let response = match post_classify(body).await {
         Ok(response) => response,
         Err(stop) => {
             return Ok(stopped_step(
@@ -1102,6 +1115,15 @@ async fn classify_skills(state: State<'_, AppState>) -> AppResult<ClassifyStep> 
             ));
         }
     };
+    if response.scope != "metadata-v2" {
+        return Ok(stopped_step(
+            prepared.total,
+            prepared.pending,
+            prepared.updates,
+            "分类服务尚未支持简介打标，请稍后重试。".into(),
+            true,
+        ));
+    }
     let model = clip_model(response.model);
     let items: Vec<IncomingJudgment> = response
         .results
@@ -1116,7 +1138,7 @@ async fn classify_skills(state: State<'_, AppState>) -> AppResult<ClassifyStep> 
         .collect();
     let db_path = state.db_path.clone();
     let committed =
-        tauri::async_runtime::spawn_blocking(move || commit_judgments(&db_path, &items, model))
+        tauri::async_runtime::spawn_blocking(move || commit_batch(&db_path, &items, model, true))
             .await
             .map_err(|err| AppError::Message(format!("无法归类：{err}")))??;
     let stopped = committed.judged == 0 && committed.pending > 0;
@@ -1174,54 +1196,61 @@ fn clip_model(model: Option<String>) -> Option<String> {
 
 fn prepare_classify(db_path: &Path) -> AppResult<ClassifyPrepared> {
     let mut conn = open_db(db_path)?;
-    let settings = load_settings_from(&conn)?;
+    let tx = conn.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+    let settings = load_settings_from(&tx)?;
+    if !settings.cloud_classification {
+        let (total, pending) = classify_counts(&tx)?;
+        return Ok(ClassifyPrepared {
+            updates: vec![],
+            batch: vec![],
+            install_id: String::new(),
+            total,
+            pending,
+        });
+    }
     let known: HashMap<String, Tag> = settings
         .custom_tags
         .into_iter()
         .map(|tag| (tag.id.clone(), tag))
         .collect();
-    let changed = {
-        let tx = conn.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
-        tx.execute(
-            "insert or ignore into skill_classify(name, origin, tag_id, confidence, model, updated_at)
-             select distinct s.name, 'user', null, null, null, ?1
-             from skills s
-             join skill_tags st on st.skill_id = s.id",
-            params![now()],
+    tx.execute(
+        "insert or ignore into skill_classify(name, origin, tag_id, confidence, model, updated_at)
+         select distinct s.name, 'user', null, null, null, ?1
+         from skills s
+         join skill_tags st on st.skill_id = s.id",
+        params![now()],
+    )?;
+    let cached = {
+        let mut stmt = tx.prepare(
+            "select name, tag_id from skill_classify
+             where origin in ('auto','cloud-v2') and model is not 'local-rules' and tag_id is not null",
         )?;
-        let cached = {
-            let mut stmt = tx.prepare(
-                "select name, tag_id from skill_classify
-                 where origin = 'auto' and tag_id is not null",
-            )?;
-            let rows = stmt.query_map([], |row| {
-                Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?))
-            })?;
-            rows.collect::<Result<Vec<_>, _>>()?
-        };
-        let mut changed = Vec::new();
-        for (name, tag_id) in cached {
-            let Some(tag) = known.get(&tag_id) else {
-                continue;
-            };
-            for id in skill_ids_named(&tx, &name)? {
-                if skill_has_only_tag(&tx, &id, &tag.id)? {
-                    continue;
-                }
-                write_single_tag(&tx, &id, tag)?;
-                changed.push(id);
-            }
-        }
-        tx.commit()?;
-        changed
+        let rows = stmt.query_map([], |row| {
+            Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?))
+        })?;
+        rows.collect::<Result<Vec<_>, _>>()?
     };
-    let updates = classify_updates(&conn, &changed)?;
-    let (total, pending, batch) = select_batch(&conn)?;
+    let mut changed = Vec::new();
+    for (name, tag_id) in cached {
+        let Some(tag) = known.get(&tag_id) else {
+            continue;
+        };
+        for id in skill_ids_named(&tx, &name)? {
+            if skill_has_only_tag(&tx, &id, &tag.id)? {
+                continue;
+            }
+            write_single_tag(&tx, &id, tag)?;
+            changed.push(id);
+        }
+    }
+    let (total, pending, batch) = select_batch(&tx, true)?;
     let install_id = if batch.is_empty() {
         String::new()
     } else {
-        load_or_create_install_id(&conn)?
+        daily_classify_id(&tx, Utc::now())?
     };
+    let updates = classify_updates(&tx, &changed)?;
+    tx.commit()?;
     Ok(ClassifyPrepared {
         updates,
         batch,
@@ -1231,21 +1260,40 @@ fn prepare_classify(db_path: &Path) -> AppResult<ClassifyPrepared> {
     })
 }
 
+#[cfg(test)]
 fn commit_judgments(
     db_path: &Path,
     items: &[IncomingJudgment],
     model: Option<String>,
 ) -> AppResult<ClassifyCommit> {
+    commit_batch(db_path, items, model, false)
+}
+
+fn commit_batch(
+    db_path: &Path,
+    items: &[IncomingJudgment],
+    model: Option<String>,
+    details: bool,
+) -> AppResult<ClassifyCommit> {
     let mut conn = open_db(db_path)?;
-    let settings = load_settings_from(&conn)?;
-    let known: HashMap<String, Tag> = settings
-        .custom_tags
-        .into_iter()
-        .map(|tag| (tag.id.clone(), tag))
-        .collect();
     let model_ref = model.as_deref();
     let changed = {
         let tx = conn.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+        let settings = load_settings_from(&tx)?;
+        if details && !(settings.cloud_classification && settings.cloud_details) {
+            return Err(AppError::Message("已关闭云端打标，未保存本批结果。".into()));
+        }
+        let origin = if details { "cloud-v2" } else { "auto" };
+        let aliases = settings.cloud_tag_aliases.unwrap_or_default();
+        let known: HashMap<String, Tag> = settings
+            .custom_tags
+            .into_iter()
+            .map(|tag| (tag.id.clone(), tag))
+            .collect();
+        let presets: HashSet<String> = default_custom_tags()
+            .into_iter()
+            .map(|tag| tag.id)
+            .collect();
         let mut judged = 0u32;
         let mut applied = 0u32;
         let mut skipped = 0u32;
@@ -1257,38 +1305,69 @@ fn commit_judgments(
             if !seen.insert(item.name.clone()) {
                 continue;
             }
-            let tag_known = item
+            // Only the server's fixed choices may resolve to a local tag.
+            let Some(choice) = item
                 .tag_id
                 .as_ref()
-                .is_some_and(|id| known.contains_key(id));
+                .filter(|id| presets.contains(*id) || (details && *id == "unknown"))
+            else {
+                failed += 1;
+                continue;
+            };
+            let local_id = aliases.get(choice).unwrap_or(choice);
             match classify::decide_judgment(
-                item.tag_id.as_deref(),
+                Some(choice),
                 item.confidence,
                 item.error.as_deref(),
-                tag_known,
+                known.contains_key(local_id),
             ) {
                 classify::JudgeDecision::Retry => failed += 1,
                 classify::JudgeDecision::Record {
                     apply_tag,
                     confidence,
                 } => {
-                    let tag = if apply_tag {
-                        item.tag_id.as_ref().and_then(|id| known.get(id)).cloned()
+                    // V2 lets the model explicitly abstain. The score measures ambiguity
+                    // between choices, not whether any of them fit.
+                    let use_choice = if details {
+                        choice != "unknown"
                     } else {
-                        None
+                        apply_tag
                     };
-                    let stored = tag.as_ref().map(|value| value.id.as_str());
+                    let tag = known.get(local_id).filter(|_| use_choice);
+                    // Keep the preview label until a valid reply. On abstention, remove
+                    // only the exact automatic link, never a manual edit made in flight.
+                    if tag.is_none() {
+                        let mut stmt = tx.prepare(
+                            "delete from skill_tags where skill_id in (select id from skills where name = ?1)
+                             and tag_id = (select tag_id from skill_classify where name = ?1
+                                           and origin = 'auto' and (model = 'local-rules' or ?2))
+                             returning skill_id",
+                        )?;
+                        for id in stmt
+                            .query_map(params![item.name, details], |row| row.get::<_, String>(0))?
+                        {
+                            changed.push(id?);
+                        }
+                    }
+                    // Keep the choice even when its preset was deliberately removed.
+                    // This distinguishes it from old clients that lost the result.
+                    let stored = (if details {
+                        use_choice
+                    } else {
+                        confidence >= classify::CLASSIFY_MIN_CONFIDENCE
+                    })
+                    .then_some(local_id);
                     tx.execute(
                         "insert into skill_classify(name, origin, tag_id, confidence, model, updated_at)
-                         values(?1, 'auto', ?2, ?3, ?4, ?5)
+                         values(?1, ?6, ?2, ?3, ?4, ?5)
                          on conflict(name) do update set
-                           origin = 'auto',
+                           origin = excluded.origin,
                            tag_id = excluded.tag_id,
                            confidence = excluded.confidence,
                            model = excluded.model,
                            updated_at = excluded.updated_at
                          where skill_classify.origin != 'user'",
-                        params![item.name, stored, confidence, model_ref, stamp],
+                        params![item.name, stored, confidence, model_ref, stamp, origin],
                     )?;
                     if tx.changes() == 0 {
                         continue;
@@ -1297,11 +1376,14 @@ fn commit_judgments(
                     if let Some(tag) = tag {
                         applied += 1;
                         for id in skill_ids_named(&tx, &item.name)? {
-                            write_single_tag(&tx, &id, &tag)?;
+                            write_single_tag(&tx, &id, tag)?;
                             changed.push(id);
                         }
                     } else {
                         skipped += 1;
+                        if details || confidence < classify::CLASSIFY_MIN_CONFIDENCE {
+                            changed.extend(skill_ids_named(&tx, &item.name)?);
+                        }
                     }
                 }
             }
@@ -1324,11 +1406,26 @@ fn commit_judgments(
 }
 
 fn classify_counts(conn: &Connection) -> AppResult<(u32, u32)> {
-    let ledger = classify_ledger(conn)?;
-    let mut stmt = conn.prepare("select distinct name from skills")?;
+    let (total, pending, _) = select_batch(conn, false)?;
+    Ok((total, pending))
+}
+
+fn select_batch(
+    conn: &Connection,
+    cloud: bool,
+) -> AppResult<(u32, u32, Vec<classify::ClassifyInput>)> {
+    let settings = load_settings_from(conn)?;
+    let details = settings.cloud_classification && settings.cloud_details;
+    let ledger = classify_ledger(conn, details)?;
+    // One representative summary per distinct name. Never concatenate copies.
+    let mut description = conn.prepare_cached(
+        "select description from skills where name=?1 order by length(description) desc, id limit 1"
+    )?;
+    let mut stmt = conn.prepare("select distinct name from skills order by name")?;
     let names = stmt.query_map([], |row| row.get::<_, String>(0))?;
     let mut total = 0u32;
     let mut pending = 0u32;
+    let mut batch = Vec::new();
     for name in names {
         let name = name?;
         if ledger.contains(&name) {
@@ -1336,70 +1433,33 @@ fn classify_counts(conn: &Connection) -> AppResult<(u32, u32)> {
         } else if classify::sendable_name(&name) {
             total += 1;
             pending += 1;
-        }
-    }
-    Ok((total, pending))
-}
-
-fn select_batch(conn: &Connection) -> AppResult<(u32, u32, Vec<classify::ClassifyInput>)> {
-    let ledger = classify_ledger(conn)?;
-    let mut stmt = conn.prepare("select name, description, dir_path from skills")?;
-    let rows = stmt.query_map([], |row| {
-        Ok((
-            row.get::<_, String>(0)?,
-            row.get::<_, String>(1)?,
-            row.get::<_, String>(2)?,
-        ))
-    })?;
-    let mut seen = HashSet::new();
-    let mut pending_reps: BTreeMap<String, (String, String, bool)> = BTreeMap::new();
-    let mut total = 0u32;
-    let mut pending = 0u32;
-    for row in rows {
-        let (name, description, dir_path) = row?;
-        let first = seen.insert(name.clone());
-        let canonical = Path::new(&dir_path)
-            .file_name()
-            .and_then(|value| value.to_str())
-            == Some(name.as_str());
-        if ledger.contains(&name) {
-            if first {
-                total += 1;
+            if cloud && batch.len() < classify::CLASSIFY_BATCH {
+                let description = if details {
+                    Some(description.query_row([&name], |row| {
+                        Ok(classify::summary(&row.get::<_, String>(0)?))
+                    })?)
+                } else {
+                    None
+                };
+                batch.push(classify::ClassifyInput { name, description });
             }
-            continue;
         }
-        if !classify::sendable_name(&name) {
-            continue;
-        }
-        if first {
-            total += 1;
-            pending += 1;
-        }
-        let replace = match pending_reps.get(&name) {
-            Some((_, _, existing_canonical)) => !existing_canonical && canonical,
-            None => true,
-        };
-        if replace {
-            pending_reps.insert(name, (description, dir_path, canonical));
-        }
-    }
-    let mut batch = Vec::new();
-    for (name, (description, dir_path, _)) in pending_reps {
-        if batch.len() >= classify::CLASSIFY_BATCH {
-            break;
-        }
-        batch.push(classify::ClassifyInput {
-            name,
-            description: classify::clean_text(&description, 400),
-            excerpt: read_skill_excerpt(&dir_path),
-        });
     }
     Ok((total, pending, batch))
 }
 
-fn classify_ledger(conn: &Connection) -> AppResult<HashSet<String>> {
-    let mut stmt = conn.prepare("select name from skill_classify")?;
-    let rows = stmt.query_map([], |row| row.get(0))?;
+fn classify_ledger(conn: &Connection, details: bool) -> AppResult<HashSet<String>> {
+    // The preview discarded confident Jev choices missing from custom catalogs.
+    // Retry those and local-rule labels. Keep manual clears and AI abstentions.
+    let mut stmt = conn.prepare(
+        "select name from skill_classify where origin != 'auto' or
+         (?2 = 0 and model is not 'local-rules' and not (
+             coalesce(model, '') like 'jev%' and tag_id is null and coalesce(confidence, 0) >= ?1
+         ))",
+    )?;
+    let rows = stmt.query_map(params![classify::CLASSIFY_MIN_CONFIDENCE, details], |row| {
+        row.get(0)
+    })?;
     rows.collect::<Result<HashSet<_>, _>>()
         .map_err(AppError::from)
 }
@@ -1446,82 +1506,56 @@ fn write_single_tag(conn: &Connection, skill_id: &str, tag: &Tag) -> AppResult<(
 
 fn classify_updates(conn: &Connection, ids: &[String]) -> AppResult<Vec<ClassifySkillUpdate>> {
     let mut updates = Vec::with_capacity(ids.len());
+    let mut seen = HashSet::new();
+    let mut query = conn.prepare(&format!("{SKILL_SELECT} where s.id = ?1"))?;
     for id in ids {
+        if !seen.insert(id) {
+            continue;
+        }
+        let Some(skill) = query.query_row([id], skill_from_row).optional()? else {
+            continue;
+        };
         updates.push(ClassifySkillUpdate {
             id: id.clone(),
+            classification_unknown: skill.classification_unknown,
             tags: load_tags_for_skill(conn, id)?,
         });
     }
     Ok(updates)
 }
 
-fn read_skill_excerpt(dir: &str) -> String {
-    let content = match read_text_file(&Path::new(dir).join("SKILL.md")) {
-        Ok(file) => file.content,
-        Err(_) => return String::new(),
-    };
-    let (_, body) = parse_frontmatter(&content);
-    classify::clean_text(body, 800)
-}
-
-fn load_or_create_install_id(conn: &Connection) -> AppResult<String> {
-    let existing: Option<String> = conn
+// Align the identifier with the proxy's Asia/Shanghai quota day. A legacy
+// installation ID may already be known to the proxy, so never use it as a seed.
+fn daily_classify_id(conn: &Connection, now: DateTime<Utc>) -> AppResult<String> {
+    let day = (now + chrono::Duration::hours(8)).date_naive().to_string();
+    let stored: Option<String> = conn
         .query_row(
             "select value from settings where key = 'classify_install_id'",
             [],
             |row| row.get(0),
         )
         .optional()?;
-    if let Some(id) = existing {
-        if (8..=64).contains(&id.len())
-            && id
-                .chars()
-                .all(|ch| ch.is_ascii_alphanumeric() || ch == '_' || ch == '-')
-        {
-            return Ok(id);
+    if let Some((date, id)) = stored.as_deref().and_then(|value| value.split_once(':')) {
+        if date == day && id.len() == 32 && id.bytes().all(|b| b.is_ascii_hexdigit()) {
+            return Ok(id.to_owned());
         }
     }
     let id = Uuid::new_v4().simple().to_string();
     conn.execute(
         "insert into settings(key, value) values('classify_install_id', ?1)
          on conflict(key) do update set value = excluded.value",
-        params![id],
+        params![format!("{day}:{id}")],
     )?;
     Ok(id)
 }
 
-fn read_classify_gate() -> AppResult<String> {
-    let path = if let Some(path) = std::env::var_os("SKILLANVIL_CLASSIFY_GATE_FILE") {
-        PathBuf::from(path)
-    } else {
-        let dirs = directories::UserDirs::new()
-            .ok_or_else(|| AppError::Message("找不到分类服务的门禁文件。".into()))?;
-        let documents = dirs
-            .document_dir()
-            .ok_or_else(|| AppError::Message("找不到分类服务的门禁文件。".into()))?;
-        documents
-            .join("Codex")
-            .join("shared-credentials")
-            .join("skillanvil-classify-gate.txt")
-    };
-    let raw = fs::read_to_string(&path)
-        .map_err(|_| AppError::Message("找不到分类服务的门禁文件。".into()))?;
-    let token = raw.trim().to_ascii_lowercase();
-    if token.len() == 64 && token.chars().all(|ch| ch.is_ascii_hexdigit()) {
-        Ok(token)
-    } else {
-        Err(AppError::Message("分类服务的门禁无法使用。".into()))
-    }
-}
-
-async fn post_classify(token: &str, body: String) -> Result<ClassifyWire, ClassifyStop> {
+async fn post_classify(body: String) -> Result<ClassifyWire, ClassifyStop> {
     let client = build_http_client("SkillAnvil", false).map_err(|_| ClassifyStop {
         message: "分类服务暂时连不上，这次没写入标签。".into(),
         message_error: true,
     })?;
     let response = client
         .post(classify::CLASSIFY_URL)
-        .header(reqwest::header::AUTHORIZATION, format!("Bearer {token}"))
         .header(reqwest::header::CONTENT_TYPE, "application/json")
         .body(body)
         .send()
@@ -1548,8 +1582,10 @@ async fn post_classify(token: &str, body: String) -> Result<ClassifyWire, Classi
         .and_then(|value| value.get("error")?.as_str().map(str::to_string))
         .unwrap_or_default();
     let (message, message_error) = match code.as_str() {
-        "rate_limited" => ("今天的自动归类数量到了上限，剩下的下次再试。", false),
-        "unauthorized" => ("分类服务没有接受这台电脑的请求。", true),
+        "rate_limited" => ("云端打标已达用量上限，稍后可在设置中重试。", false),
+        "busy" => ("云端打标服务繁忙，请稍后重试。", false),
+        "fixed_request" => ("分类服务尚未支持简介打标，更新服务后请重试。", true),
+        "unauthorized" => ("云端打标服务暂未开放，请稍后重试。", true),
         "not_configured" => ("分类服务还不能用。", true),
         _ => ("自动归类这次没有完成，没写入的技能下次会再试。", true),
     };
@@ -2027,6 +2063,9 @@ fn persist_settings(
 ) -> AppResult<Settings> {
     let current = load_settings(db_path)?;
     reconcile_masked_api_key(&current.translation, &mut settings.translation);
+    // Derive aliases here, never accept an arbitrary mapping over IPC.
+    settings.cloud_tag_aliases = current.cloud_tag_aliases;
+    merge_cloud_tags(&mut settings);
     // Saving agent flags must work even when another instance owns the unchanged hotkey.
     if current.shortcut != settings.shortcut {
         register(&settings.shortcut)?;
@@ -2069,6 +2108,11 @@ fn reconcile_tags(conn: &Connection, tags: &[Tag]) -> AppResult<()> {
 }
 
 fn redact_settings(mut settings: Settings) -> Settings {
+    // Earlier consent only covered names. Ask again before sending summaries.
+    if settings.cloud_classification && !settings.cloud_details {
+        settings.cloud_classification = false;
+        settings.cloud_classification_prompted = false;
+    }
     if !settings.translation.api_key.is_empty() {
         settings.translation.api_key = MASKED_API_KEY.into();
     }
@@ -3291,6 +3335,7 @@ fn scan_one_skill(agent: &Agent, dir: &Path) -> AppResult<Skill> {
         last_sync_commit: meta_string("lastSyncCommit"),
         local_modified: false,
         starred: false,
+        classification_unknown: false,
         tags: vec![],
         files: list_skill_files(dir)?,
         updated_at: file_updated_at(&main),
@@ -3315,8 +3360,10 @@ fn load_agents(conn: &Connection) -> AppResult<Vec<Agent>> {
 const SKILL_SELECT: &str =
     "select s.id, s.name, s.display_name, s.description, s.version, s.dir_path, s.agent_id,
             s.source, s.github_repo, s.github_branch, s.last_sync_commit, s.local_modified,
-            coalesce(st.starred, 0), s.updated_at
+            coalesce(st.starred, 0), s.updated_at,
+            case when c.origin = 'cloud-v2' and c.tag_id is null then 0.0 when c.origin = 'auto' and c.tag_id is null then c.confidence end
      from skills s
+     left join skill_classify c on c.name = s.name
      left join skill_state st on st.skill_id = s.id";
 
 fn skill_from_row(row: &rusqlite::Row) -> rusqlite::Result<Skill> {
@@ -3334,6 +3381,9 @@ fn skill_from_row(row: &rusqlite::Row) -> rusqlite::Result<Skill> {
         last_sync_commit: row.get(10)?,
         local_modified: row.get::<_, i64>(11)? == 1,
         starred: row.get::<_, i64>(12)? == 1,
+        classification_unknown: row
+            .get::<_, Option<f64>>(14)?
+            .is_some_and(|score| (0.0..classify::CLASSIFY_MIN_CONFIDENCE).contains(&score)),
         tags: vec![],
         files: vec![],
         updated_at: row.get(13)?,
@@ -3557,6 +3607,7 @@ fn normalize_settings(mut settings: Settings) -> Settings {
         }
     }
     settings.custom_tags = upgrade_stock_tags(settings.custom_tags);
+    merge_cloud_tags(&mut settings);
     if settings.custom_agents.is_empty() {
         settings.custom_agents = default_agent_configs();
         return settings;
@@ -3599,6 +3650,10 @@ fn default_settings() -> Settings {
         snapshots_enabled: true,
         custom_tags: default_custom_tags(),
         provenance_agent_id: None,
+        cloud_classification: false,
+        cloud_classification_prompted: false,
+        cloud_details: false,
+        cloud_tag_aliases: None,
         translation: TranslationConfig::default(),
     }
 }
@@ -3636,6 +3691,33 @@ fn tag_preset(id: &str, name: &str, color: &str) -> Tag {
         name: name.into(),
         color: color.into(),
     }
+}
+
+/// Add the cloud catalog once on opt-in, including installs upgraded with cloud
+/// already enabled. Reuse uniquely named custom tags without changing their IDs,
+/// colors, or existing skill links. Never infer a mapping for ambiguous names.
+fn merge_cloud_tags(settings: &mut Settings) {
+    if !settings.cloud_classification || settings.cloud_tag_aliases.is_some() {
+        return;
+    }
+    let presets = default_custom_tags();
+    let ids: HashSet<_> = presets.iter().map(|tag| tag.id.as_str()).collect();
+    let mut aliases = HashMap::new();
+    let tags = &mut settings.custom_tags;
+    for preset in &presets {
+        if tags.iter().any(|tag| tag.id == preset.id) {
+            continue;
+        }
+        let mut matching = tags
+            .iter()
+            .filter(|tag| !ids.contains(tag.id.as_str()) && tag.name.trim() == preset.name);
+        if let (Some(existing), None) = (matching.next(), matching.next()) {
+            aliases.insert(preset.id.clone(), existing.id.clone());
+        } else {
+            tags.push(preset.clone());
+        }
+    }
+    settings.cloud_tag_aliases = Some(aliases);
 }
 
 /// Installs that still have the untouched original trio get the full preset
@@ -4291,6 +4373,370 @@ fn now() -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn classification_id_rotates_at_shanghai_midnight_and_replaces_legacy_id() {
+        let (base, conn, _) = library_fixture();
+        conn.execute(
+            "insert into settings(key, value) values('classify_install_id', 'legacy-install-id')",
+            [],
+        )
+        .unwrap();
+        let before = "2026-12-13T15:59:59Z".parse::<DateTime<Utc>>().unwrap();
+        let id = daily_classify_id(&conn, before).unwrap();
+        assert_ne!(id, "legacy-install-id");
+        assert_eq!(id.len(), 32);
+        assert!(id.bytes().all(|b| b.is_ascii_hexdigit()));
+        assert_eq!(id, daily_classify_id(&conn, before).unwrap());
+        let after = before + chrono::Duration::seconds(1);
+        assert_ne!(id, daily_classify_id(&conn, after).unwrap());
+        drop(conn);
+        fs::remove_dir_all(base).unwrap();
+    }
+
+    #[test]
+    fn legacy_settings_require_consent_and_cloud_sends_only_pending_names() {
+        let (base, conn, shared) = library_fixture();
+        let db = base.join("test.sqlite3");
+        conn.execute(
+            "insert or replace into settings(key, value) values('settings', '{}')",
+            [],
+        )
+        .unwrap();
+        insert_test_skill_at(&conn, "custom-helper", &shared.to_string_lossy());
+        conn.execute(
+            "update skills set description = 'private client description'",
+            [],
+        )
+        .unwrap();
+        fs::write(shared.join("SKILL.md"), "private notes").unwrap();
+        let mut settings = load_settings(&db).unwrap();
+        assert!(!settings.cloud_classification);
+        assert!(!settings.cloud_classification_prompted);
+        assert!(prepare_classify(&db).unwrap().batch.is_empty());
+        let id_count = || {
+            conn.query_row(
+                "select count(*) from settings where key='classify_install_id'",
+                [],
+                |row| row.get::<_, i64>(0),
+            )
+            .unwrap()
+        };
+        assert_eq!(id_count(), 0);
+
+        settings.cloud_classification = true;
+        persist_settings(&db, settings.clone(), |_| Ok(())).unwrap();
+        let mut cloud = prepare_classify(&db).unwrap();
+        let body = classify::fit_request(&cloud.install_id, &mut cloud.batch);
+        assert_eq!(id_count(), 1);
+        assert_eq!(
+            serde_json::from_str::<serde_json::Value>(&body).unwrap(),
+            serde_json::json!({"installId": cloud.install_id, "skills": [{"name": "custom-helper"}]})
+        );
+        settings.cloud_classification = false;
+        persist_settings(&db, settings, |_| Ok(())).unwrap();
+        assert!(prepare_classify(&db).unwrap().batch.is_empty());
+        drop(conn);
+        fs::remove_dir_all(base).unwrap();
+    }
+
+    #[test]
+    fn metadata_consent_refreshes_old_choices_once_and_preserves_manual_edits() {
+        let (base, mut conn, shared) = library_fixture();
+        let db = base.join("test.sqlite3");
+        for id in ["code", "unclear", "manual"] {
+            insert_test_skill_at(&conn, id, &shared.to_string_lossy());
+        }
+        replace_skill_tags(&mut conn, "manual", &[]).unwrap();
+        conn.execute(
+            "update skills set description='Build CLI sk-example /Users/test x@example.org'",
+            [],
+        )
+        .unwrap();
+        conn.execute("insert into skill_classify(name,origin,tag_id,confidence,model,updated_at)
+          values('code','auto','writing',0.8,'jev-test','old'),('unclear','auto',null,0.3,'jev-test','old')",[]).unwrap();
+        let mut settings = default_settings();
+        settings.cloud_classification = true;
+        settings.cloud_classification_prompted = true;
+        let old = persist_settings(&db, settings.clone(), |_| Ok(())).unwrap();
+        assert!(!old.cloud_classification && !old.cloud_classification_prompted);
+        settings.cloud_details = true;
+        persist_settings(&db, settings, |_| Ok(())).unwrap();
+        let mut prepared = prepare_classify(&db).unwrap();
+        assert_eq!(prepared.pending, 2);
+        let body = classify::fit_request(&prepared.install_id, &mut prepared.batch);
+        assert!(body.contains("metadata-v2") && body.contains("Build CLI"));
+        assert!(
+            !body.contains("sk-example")
+                && !body.contains("/Users")
+                && !body.contains("example.org")
+                && !body.contains("manual")
+        );
+        let reply = |name: &str, id: &str, score| IncomingJudgment {
+            name: name.into(),
+            tag_id: Some(id.into()),
+            confidence: Some(score),
+            error: None,
+        };
+        let done = commit_batch(
+            &db,
+            &[
+                reply("code", "coding", 0.43),
+                reply("unclear", "unknown", 0.98),
+                reply("manual", "design", 0.9),
+            ],
+            Some("jev-test".into()),
+            true,
+        )
+        .unwrap();
+        assert_eq!((done.applied, done.pending, done.skipped), (1, 0, 1));
+        assert_eq!(load_tags_for_skill(&conn, "code").unwrap()[0].id, "coding");
+        assert!(
+            find_skill_row(&conn, "unclear")
+                .unwrap()
+                .classification_unknown
+        );
+        assert!(load_tags_for_skill(&conn, "manual").unwrap().is_empty());
+        assert!(prepare_classify(&db).unwrap().batch.is_empty());
+        drop(conn);
+        fs::remove_dir_all(base).unwrap();
+    }
+
+    #[test]
+    fn unknown_is_a_view_of_cloud_abstentions_only() {
+        let (base, mut conn, shared) = library_fixture();
+        let db = base.join("test.sqlite3");
+        for id in ["helper", "pending", "retry", "manual"] {
+            insert_test_skill_at(&conn, id, &shared.to_string_lossy());
+        }
+        replace_skill_tags(&mut conn, "manual", &[]).unwrap();
+        let decision = |name: &str, score| IncomingJudgment {
+            name: name.into(),
+            tag_id: Some("design".into()),
+            confidence: score,
+            error: None,
+        };
+        let done = commit_judgments(
+            &db,
+            &[decision("helper", Some(0.69)), decision("retry", None)],
+            Some("jev-test".into()),
+        )
+        .unwrap();
+        assert_eq!(done.updates.len(), 1);
+        assert!(done.updates[0].classification_unknown);
+        assert!(done.updates[0].tags.is_empty());
+        for id in ["helper", "pending", "retry", "manual"] {
+            assert_eq!(
+                find_skill_row(&conn, id).unwrap().classification_unknown,
+                id == "helper"
+            );
+        }
+        replace_skill_tags(&mut conn, "helper", &[tag("coding", "开发")]).unwrap();
+        assert!(
+            !find_skill_row(&conn, "helper")
+                .unwrap()
+                .classification_unknown
+        );
+        replace_skill_tags(&mut conn, "helper", &[]).unwrap();
+        assert!(
+            !find_skill_row(&conn, "helper")
+                .unwrap()
+                .classification_unknown
+        );
+        drop(conn);
+        fs::remove_dir_all(base).unwrap();
+    }
+
+    #[test]
+    fn cloud_upgrade_recovers_confident_untagged_results_and_reuses_custom_ids() {
+        let (base, mut conn, shared) = library_fixture();
+        let db = base.join("test.sqlite3");
+        conn.execute(
+            "insert or replace into settings(key, value) values('settings', ?1)",
+            [r##"{"cloudClassification":true,"customTags":[
+              {"id":"tag-dev","name":"开发","color":"#ffb43f"},
+              {"id":"tag-pen","name":"写作","color":"#86efac"}
+            ]}"##],
+        )
+        .unwrap();
+        for (id, score) in [
+            ("code", 0.7),
+            ("pdf", 0.99),
+            ("uncertain", 0.69),
+            ("manual", 0.98),
+        ] {
+            insert_test_skill_at(&conn, id, &shared.to_string_lossy());
+            conn.execute(
+                "insert into skill_classify(name,origin,confidence,model,updated_at)
+                 values (?1,'auto',?2,'jev-1.14.0',?3)",
+                params![id, score, now()],
+            )
+            .unwrap();
+        }
+        replace_skill_tags(&mut conn, "manual", &[]).unwrap();
+        let mut settings = load_settings(&db).unwrap();
+        assert_eq!(settings.custom_tags.len(), 20);
+        let aliases = settings.cloud_tag_aliases.as_ref().unwrap();
+        assert_eq!(aliases["coding"], "tag-dev");
+        assert_eq!(aliases["writing"], "tag-pen");
+        assert_eq!(settings.custom_tags[0].color, "#ffb43f");
+        let prepared = prepare_classify(&db).unwrap();
+        assert_eq!((prepared.total, prepared.pending), (4, 2));
+        assert_eq!(
+            prepared
+                .batch
+                .iter()
+                .map(|s| s.name.as_str())
+                .collect::<Vec<_>>(),
+            ["code", "pdf"]
+        );
+        let reply = |name: &str, id: &str| IncomingJudgment {
+            name: name.into(),
+            tag_id: Some(id.into()),
+            confidence: Some(0.9),
+            error: None,
+        };
+        let results = commit_judgments(
+            &db,
+            &[reply("code", "coding"), reply("pdf", "documents")],
+            Some("jev-test".into()),
+        )
+        .unwrap();
+        assert_eq!((results.applied, results.pending), (2, 0));
+        assert_eq!(load_tags_for_skill(&conn, "code").unwrap()[0].id, "tag-dev");
+        assert_eq!(
+            load_tags_for_skill(&conn, "pdf").unwrap()[0].id,
+            "documents"
+        );
+        settings.custom_tags[0].name = "后端".into();
+        settings.custom_tags.retain(|t| t.id != "documents");
+        persist_settings(&db, settings, |_| Ok(())).unwrap();
+        assert_eq!(load_settings(&db).unwrap().custom_tags.len(), 19);
+        assert_eq!(load_tags_for_skill(&conn, "code").unwrap()[0].name, "后端");
+        insert_test_skill_at(&conn, "slides", &shared.to_string_lossy());
+        let skipped = commit_judgments(
+            &db,
+            &[reply("slides", "documents")],
+            Some("jev-test".into()),
+        )
+        .unwrap();
+        assert_eq!((skipped.skipped, skipped.pending), (1, 0));
+        assert!(prepare_classify(&db).unwrap().batch.is_empty());
+        assert!(load_tags_for_skill(&conn, "slides").unwrap().is_empty());
+        drop(conn);
+        fs::remove_dir_all(base).unwrap();
+    }
+
+    #[test]
+    fn cloud_opt_in_adds_missing_presets_without_overwriting_user_tags() {
+        let (base, conn, _) = library_fixture();
+        let db = base.join("test.sqlite3");
+        let mut settings = default_settings();
+        settings.custom_tags = vec![
+            tag("team", "团队"),
+            tag("coding", "编程"),
+            tag("mine", "写作"),
+        ];
+        let mut saved = persist_settings(&db, settings, |_| Ok(())).unwrap();
+        assert_eq!(saved.custom_tags.len(), 3);
+        saved.cloud_classification = true;
+        saved.cloud_tag_aliases = Some(HashMap::from([("coding".into(), "team".into())]));
+        let enabled = persist_settings(&db, saved, |_| Ok(())).unwrap();
+        assert_eq!(enabled.custom_tags.len(), 21);
+        assert_eq!(enabled.custom_tags[0].id, "team");
+        assert_eq!(enabled.custom_tags[1].name, "编程");
+        assert_eq!(
+            enabled.cloud_tag_aliases.unwrap(),
+            HashMap::from([("writing".into(), "mine".into())])
+        );
+        drop(conn);
+        fs::remove_dir_all(base).unwrap();
+    }
+
+    #[test]
+    fn cloud_replaces_preview_labels_but_respects_manual_edits_and_clears() {
+        let (base, mut conn, shared) = library_fixture();
+        let db = base.join("test.sqlite3");
+        for id in [
+            "frontend-design",
+            "pdf",
+            "ffmpeg",
+            "ambiguous",
+            "pdf-editor",
+            "changed",
+        ] {
+            insert_test_skill_at(&conn, id, &shared.to_string_lossy());
+        }
+        replace_skill_tags(&mut conn, "pdf", &[tag("writing", "写作")]).unwrap();
+        replace_skill_tags(&mut conn, "ffmpeg", &[]).unwrap();
+        let off = prepare_classify(&db).unwrap();
+        assert!(off.batch.is_empty() && off.updates.is_empty() && off.install_id.is_empty());
+        assert!(load_tags_for_skill(&conn, "frontend-design")
+            .unwrap()
+            .is_empty());
+        for id in ["frontend-design", "ambiguous", "changed"] {
+            replace_skill_tags(&mut conn, id, &[tag("frontend", "前端")]).unwrap();
+            conn.execute(
+                "update skill_classify set origin='auto', model='local-rules' where name=?1",
+                [id],
+            )
+            .unwrap();
+        }
+        let mut settings = load_settings(&db).unwrap();
+        settings.cloud_classification = true;
+        settings.cloud_classification_prompted = true;
+        persist_settings(&db, settings, |_| Ok(())).unwrap();
+        assert!(load_settings(&db).unwrap().cloud_classification_prompted);
+        let cloud = prepare_classify(&db).unwrap();
+        assert_eq!(
+            cloud
+                .batch
+                .iter()
+                .map(|s| s.name.as_str())
+                .collect::<Vec<_>>(),
+            ["ambiguous", "changed", "frontend-design", "pdf-editor"]
+        );
+        assert!(cloud.updates.is_empty());
+        replace_skill_tags(&mut conn, "changed", &[tag("writing", "写作")]).unwrap();
+        let reply = |name: &str, confidence| IncomingJudgment {
+            name: name.into(),
+            tag_id: Some("design".into()),
+            confidence,
+            error: None,
+        };
+        let failed = commit_judgments(&db, &[reply("frontend-design", None)], None).unwrap();
+        assert_eq!(failed.failed, 1);
+        assert_eq!(
+            load_tags_for_skill(&conn, "frontend-design").unwrap()[0].id,
+            "frontend"
+        );
+        let done = commit_judgments(
+            &db,
+            &[
+                reply("frontend-design", Some(0.9)),
+                reply("ambiguous", Some(0.2)),
+                reply("changed", Some(0.9)),
+                reply("pdf-editor", Some(0.9)),
+            ],
+            Some("jev-test".into()),
+        )
+        .unwrap();
+        assert_eq!((done.applied, done.skipped, done.pending), (2, 1, 0));
+        assert_eq!(
+            load_tags_for_skill(&conn, "frontend-design").unwrap()[0].id,
+            "design"
+        );
+        assert!(load_tags_for_skill(&conn, "ambiguous").unwrap().is_empty());
+        assert_eq!(load_tags_for_skill(&conn, "pdf").unwrap()[0].id, "writing");
+        assert_eq!(
+            load_tags_for_skill(&conn, "changed").unwrap()[0].id,
+            "writing"
+        );
+        assert!(load_tags_for_skill(&conn, "ffmpeg").unwrap().is_empty());
+        assert!(prepare_classify(&db).unwrap().batch.is_empty());
+        drop(conn);
+        fs::remove_dir_all(base).unwrap();
+    }
 
     fn harness_fixture() -> (PathBuf, Agent, Skill) {
         let base = std::env::temp_dir().join(format!("skillanvil-harness-{}", Uuid::new_v4()));

@@ -56,7 +56,7 @@ Windows · macOS · Linux　 /　 MIT 开源　 /　 Tauri 2 + Rust
 
 - **更新检查**会在启动时或手动检查时访问 GitHub Releases。
 - **来源溯源**可在扫描后自动执行，向公开的 skills.sh 注册表发送 Skill 名称，并可能从 GitHub 下载候选文件在本地比对。可在设置里限定查询的 Agent。
-- **自动归类**需要单独配置分类服务的访问凭据。配置后，扫描可能向 `classify.sakisaki.top` 发送安装 ID、Skill 名称、简介和短正文摘录。手动打标签无需此服务。
+- **云端 AI 自动打标**需要用户同意，曾开启仅名称打标的用户也要重新确认。经 `classify.sakisaki.top` 将待处理的 Skill 名称、界面简介（最多 600 字，缺少简介时取正文首段）发送至 AIHubMix 的 Jev 模型（`aihubmix.com` 或 `api.inferera.com`）。敏感片段仅尽力遮盖，请先检查内容。服务可见连接 IP 和每日随机限流标识。SkillAnvil 只用内容打标，分类代理不记录内容、不用于训练。第三方处理详见 [AIHubMix 隐私政策](https://aihubmix.com/legal/privacy)。旧自动结果会重新判断一次，保留手动操作。没有合适分类的项目归入「其他 → 未知」。可在「设置 → 标签」关闭或重试。
 - **翻译**会把所选文本发送至你配置的模型接口。包括 API 密钥在内的设置存放在本地未加密的 SQLite 数据库中。
 
 ## 技术栈

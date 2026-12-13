@@ -1,15 +1,15 @@
-//! 归类请求的纯逻辑。门禁、账本和网络放在 main.rs，这里只处理文本和判定。
+//! 归类请求的纯逻辑。账本和网络放在 main.rs，这里只处理文本和判定。
 
 pub const CLASSIFY_URL: &str = "https://classify.sakisaki.top/v1/classify";
 pub const CLASSIFY_MIN_CONFIDENCE: f64 = 0.7;
 pub const CLASSIFY_BATCH: usize = 8;
 const MAX_REQUEST_BYTES: usize = 28 * 1024;
 
-#[derive(Clone)]
+#[derive(Clone, serde::Serialize)]
 pub struct ClassifyInput {
     pub name: String,
-    pub description: String,
-    pub excerpt: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub description: Option<String>,
 }
 
 pub enum JudgeDecision {
@@ -40,8 +40,48 @@ pub fn clean_text(value: &str, max_chars: usize) -> String {
     cleaned.chars().take(max_chars).collect()
 }
 
+/// Limit transfer to the displayed summary. Best effort only, not a secret scanner.
+pub fn summary(text: &str) -> String {
+    let mut hide_next = false;
+    let mut result = Vec::new();
+    for word in text.split_whitespace() {
+        let lower = word.to_ascii_lowercase();
+        let credential = [
+            "bearer", "password", "api_key", "api-key", "apikey", "token", "secret", "密码", "密钥",
+        ]
+        .iter()
+        .any(|key| lower.trim_matches(|c: char| !c.is_alphanumeric()).eq(*key));
+        let sensitive = hide_next
+            || credential
+            || word.contains(['@', '/', '\\'])
+            || [
+                "sk-",
+                "ghp_",
+                "github_pat_",
+                "api_key=",
+                "apikey=",
+                "password=",
+                "token=",
+                "secret=",
+                "-----begin",
+            ]
+            .iter()
+            .any(|part| lower.contains(part))
+            || word.chars().filter(|c| c.is_ascii_alphanumeric()).count() >= 32;
+        hide_next = credential || (hide_next && matches!(word, "=" | ":" | "："));
+        result.push(if sensitive { "[已隐藏]" } else { word });
+        if result.len() >= 600 {
+            break;
+        }
+    }
+    clean_text(&result.join(" "), 600).trim().to_owned()
+}
+
 pub fn sendable_name(name: &str) -> bool {
-    !name.is_empty() && name.chars().count() <= 80 && clean_text(name, 80) == name
+    !name.is_empty()
+        && name.chars().count() <= 80
+        && !name.contains(['@', '/', '\\', ':'])
+        && clean_text(name, 80) == name
 }
 
 pub fn decide_judgment(
@@ -72,32 +112,22 @@ pub fn decide_judgment(
 }
 
 pub fn fit_request(install_id: &str, skills: &mut Vec<ClassifyInput>) -> String {
-    while skills.len() > 1 && encode_request(install_id, skills).len() > MAX_REQUEST_BYTES {
-        skills.pop();
-    }
     let mut body = encode_request(install_id, skills);
-    while skills.len() == 1 && body.len() > MAX_REQUEST_BYTES && !skills[0].excerpt.is_empty() {
-        let count = skills[0].excerpt.chars().count();
-        let keep = count.saturating_mul(3) / 4;
-        if keep == 0 || keep >= count {
-            skills[0].excerpt.clear();
-        } else {
-            skills[0].excerpt = skills[0].excerpt.chars().take(keep).collect();
-        }
+    while skills.len() > 1 && body.len() > MAX_REQUEST_BYTES {
+        skills.pop();
         body = encode_request(install_id, skills);
     }
     body
 }
 
 fn encode_request(install_id: &str, skills: &[ClassifyInput]) -> String {
-    let payload = serde_json::json!({
+    let mut payload = serde_json::json!({
         "installId": install_id,
-        "skills": skills.iter().map(|skill| serde_json::json!({
-            "name": skill.name,
-            "description": skill.description,
-            "excerpt": skill.excerpt,
-        })).collect::<Vec<_>>(),
+        "skills": skills,
     });
+    if skills.first().is_some_and(|s| s.description.is_some()) {
+        payload["scope"] = "metadata-v2".into();
+    }
     payload.to_string()
 }
 
@@ -118,6 +148,9 @@ mod tests {
         assert!(!sendable_name("a  b"));
         assert!(!sendable_name(""));
         assert!(!sendable_name("a\nb"));
+        assert!(!sendable_name("user@example.org"));
+        assert!(!sendable_name("private/path"));
+        assert!(!sendable_name("C:\\private"));
     }
 
     #[test]
@@ -160,12 +193,16 @@ mod tests {
 
     #[test]
     fn fit_request_shrinks_until_the_body_fits() {
-        let mut skills = vec![ClassifyInput {
-            name: "writing-skill".into(),
-            description: "x".repeat(400),
-            excerpt: "字".repeat(8000),
-        }];
+        let mut skills = vec![
+            ClassifyInput {
+                name: "字".repeat(80),
+                description: None
+            };
+            120
+        ];
+        assert!(encode_request("install-id", &skills).len() > MAX_REQUEST_BYTES);
         let body = fit_request("install-id", &mut skills);
+        assert!(!skills.is_empty() && skills.len() < 120);
         assert!(body.len() <= 28 * 1024);
         assert!(body.contains("\"installId\":\"install-id\""));
         assert!(!body.contains("\"model\""));

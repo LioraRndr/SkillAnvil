@@ -3206,14 +3206,6 @@ input.switch:checked::before {
   line-height: 1.1;
 }
 
-.settings-section-head p {
-  max-width: 66ch;
-  margin: 5px 0 0;
-  color: var(--muted);
-  font-size: 12.5px;
-  line-height: 1.55;
-}
-
 .settings-section-action {
   display: flex;
   flex: none;
@@ -4469,9 +4461,29 @@ html.is-macos body {
   background: color-mix(in srgb, var(--sidebar) 40%, transparent);
 }
 
-.is-macos .sidebar-item-actions,
+/* Keep the native material visible. Give actions their own space so neither
+   the count nor a long tag name shows through the transparent controls. */
+.is-macos :is(.sidebar-item-actions, .sidebar-confirm) {
+  background: transparent;
+  padding: 0 4px;
+  flex: none;
+  transition: none;
+}
+
+.is-macos :is(.sidebar-tag-item, .sidebar-category-item):is(:hover, :focus-within) > .sidebar-item-actions,
 .is-macos .sidebar-confirm {
-  background: var(--sidebar);
+  position: static;
+  opacity: 1;
+  pointer-events: auto;
+}
+
+.is-macos :is(.sidebar-tag-item, .sidebar-category-item):is(:hover, :focus-within):has(> .sidebar-item-actions) > button .nav-count,
+.is-macos :is(.sidebar-tag-item, .sidebar-category-item):has(> .sidebar-confirm) > button .nav-count {
+  display: none;
+}
+
+.is-macos :is(.sidebar-item-actions, .sidebar-confirm) .icon-btn svg {
+  color: inherit;
 }
 
 /* Drop the bottom status bar on macOS and reclaim its grid row. */

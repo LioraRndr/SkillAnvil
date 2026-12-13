@@ -50,7 +50,6 @@ export function AgentInstallationPanel({ settings, onEnable }: {
 
   return <section className="agent-installation-panel" aria-label="已安装 Agent 检测">
     <div className="agent-installation-toolbar">
-      <p>检测本机已安装的 Agent，选择后一起启用。</p>
       <button type="button" onClick={() => void detect()} disabled={busy}>
         {checking ? <RefreshCcw size={15} className="spin" /> : <Search size={15} />}
         {checking ? "正在检测…" : report ? "重新检测" : "检测已安装 Agent"}

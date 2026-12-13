@@ -47,7 +47,7 @@ import { harnessById, harnessCatalog, harnessGroups } from "./agentCatalog";
 import { AgentInstallationPanel } from "./AgentInstallationPanel";
 import { MarkdownEditor } from "./MarkdownEditor";
 import { api } from "./api";
-import type { Agent, EnableInstalledAgentsResult, ProvenanceStatus, ReadFileResult, ScanIssue, Settings, Skill, SkillCategory, SkillFilter, SkillProvenance, Snapshot, SyncTargetStatus, Tag, TranslationConfig, UpdateInfo } from "./types";
+import type { Agent, ClassifySkillUpdate, EnableInstalledAgentsResult, ProvenanceStatus, ReadFileResult, ScanIssue, Settings, Skill, SkillCategory, SkillFilter, SkillProvenance, Snapshot, SyncTargetStatus, Tag, TranslationConfig, UpdateInfo } from "./types";
 
 type ViewMode = "grid" | "list";
 type Pane = "skills" | "settings";
@@ -131,27 +131,28 @@ const TAG_GROUPS: { id: string; name: string; tagIds: string[] }[] = [
   { id: "work", name: "工作", tagIds: ["business", "collab"] }
 ];
 
-const PRESET_TAG_IDS = new Set(TAG_GROUPS.flatMap((group) => group.tagIds));
 const OTHER_TAG_GROUP = "other";
+// A view of the cloud decision, never a user tag sent back to the database.
+const UNKNOWN_TAG: Tag = { id: "system:unknown", name: "未知", color: "#94a3b8" };
 
-function tagsInGroup(groupId: string, tags: Tag[]): Tag[] {
-  if (groupId === OTHER_TAG_GROUP) return tags.filter((tag) => !PRESET_TAG_IDS.has(tag.id));
-  const group = TAG_GROUPS.find((item) => item.id === groupId);
-  if (!group) return [];
-  const byId = new Map(tags.map((tag) => [tag.id, tag]));
-  return group.tagIds.flatMap((id) => {
-    const tag = byId.get(id);
-    return tag ? [tag] : [];
-  });
+function displayTags(skill: Skill): Tag[] {
+  return skill.classificationUnknown && !skill.tags.length ? [UNKNOWN_TAG] : skill.tags;
 }
 
-function groupTagsForSidebar(tags: Tag[]): { id: string; name: string; tags: Tag[] }[] {
+function groupTagsForSidebar(tags: Tag[], aliases: Record<string, string> = {}): { id: string; name: string; tags: Tag[] }[] {
+  const remaining = new Map(tags.map((tag) => [tag.id, tag]));
   const groups = TAG_GROUPS.map((group) => ({
     id: group.id,
     name: group.name,
-    tags: tagsInGroup(group.id, tags)
+    tags: group.tagIds.flatMap((preset) => {
+      const id = aliases[preset] ?? preset;
+      const tag = remaining.get(id);
+      if (!tag) return [];
+      remaining.delete(id);
+      return [tag];
+    })
   })).filter((group) => group.tags.length > 0);
-  const other = tagsInGroup(OTHER_TAG_GROUP, tags);
+  const other = [...remaining.values()];
   if (other.length > 0) groups.push({ id: OTHER_TAG_GROUP, name: "其他", tags: other });
   return groups;
 }
@@ -164,7 +165,10 @@ const defaultSettings: Settings = {
   minimizeToTray: true,
   customAgents: [],
   snapshotsEnabled: true,
-  customTags: defaultTags,
+  cloudClassification: false,
+  cloudDetails: false,
+  cloudClassificationPrompted: false,
+  customTags: [], // Wait for the saved catalog before rendering sidebar groups.
   provenanceAgentId: null,
   translation: { protocol: "openai", baseUrl: "", apiKey: "", model: "", targetLang: "zh-CN" }
 };
@@ -386,33 +390,37 @@ export default function App() {
   });
 
   // 归类跟在扫描后面，单独跑。不要在这里再调用 scanAgents。
-  const autoClassify = useStableCallback(() => {
+  const autoClassify = useStableCallback((manual = false) => {
     const gen = ++classifyGen.current;
+    if (!confirmedSettingsRef.current.cloudClassification) {
+      setClassifyProgress(null);
+      return;
+    }
     setClassifyProgress({ done: 0, total: 0 });
     void (async () => {
       let judgedTotal = 0;
       let applied = 0;
       let skipped = 0;
-      const mergeUpdates = (updates: { id: string; tags: Tag[] }[]) => {
+      const mergeUpdates = (updates: ClassifySkillUpdate[]) => {
         if (updates.length === 0) return;
-        const byId = new Map(updates.map((item) => [item.id, item.tags]));
+        const byId = new Map(updates.map((item) => [item.id, item]));
         setSkills((items) => {
           let changed = false;
           const next = items.map((item) => {
-            const tags = byId.get(item.id);
-            if (!tags) return item;
+            const update = byId.get(item.id);
+            if (!update) return item;
             changed = true;
-            return { ...item, tags };
+            return { ...item, ...update };
           });
           return changed ? next : items;
         });
         updateTabs((list) => {
           let changed = false;
           const next = list.map((tab) => {
-            const tags = byId.get(tab.skill.id);
-            if (!tags) return tab;
+            const update = byId.get(tab.skill.id);
+            if (!update) return tab;
             changed = true;
-            return { ...tab, skill: { ...tab.skill, tags } };
+            return { ...tab, skill: { ...tab.skill, ...update } };
           });
           return changed ? next : list;
         });
@@ -436,14 +444,15 @@ export default function App() {
           }
           if (!step.stopped && step.pending > 0) continue;
           if (!working && !step.stopped) {
+            if (manual) showToast("没有待打标的 Skill", "info");
             setClassifyProgress(null);
             return;
           }
           if (step.message) showToast(step.message, step.messageError ? "error" : "info");
           else if (step.pending === 0 && judgedTotal > 0) {
-            const parts = ["自动归类完成"];
+            const parts = ["云端 AI 打标完成"];
             if (applied > 0) parts.push(`打上 ${applied} 个`);
-            if (skipped > 0) parts.push(`${skipped} 个置信度不够，先不打`);
+            if (skipped > 0) parts.push(`${skipped} 个未匹配可用标签`);
             showToast(parts.join("，"));
           }
           setClassifyProgress(null);
@@ -485,7 +494,7 @@ export default function App() {
   const skillNamesByTag = useMemo(() => {
     const names = new Map<string, Set<string>>();
     for (const skill of skills) {
-      for (const tag of skill.tags) {
+      for (const tag of displayTags(skill)) {
         let set = names.get(tag.id);
         if (!set) {
           set = new Set();
@@ -496,7 +505,9 @@ export default function App() {
     }
     return names;
   }, [skills]);
-  const tagGroups = useMemo(() => groupTagsForSidebar(settings.customTags), [settings.customTags]);
+  const showUnknown = skillNamesByTag.has(UNKNOWN_TAG.id) || filter.tagId === UNKNOWN_TAG.id;
+  const sidebarTags = useMemo(() => showUnknown ? [...settings.customTags, UNKNOWN_TAG] : settings.customTags, [settings.customTags, showUnknown]);
+  const tagGroups = useMemo(() => groupTagsForSidebar(sidebarTags, settings.cloudTagAliases), [sidebarTags, settings.cloudTagAliases]);
 
   const visibleSkills = useMemo(() => {
     const q = query.trim().toLowerCase();
@@ -509,14 +520,14 @@ export default function App() {
         categorySkillNames = new Set(category.skillNames);
       }
     }
+    const groupIds = filter.tagGroupId
+      ? new Set(tagGroups.find((group) => group.id === filter.tagGroupId)?.tags.map((tag) => tag.id))
+      : null;
     const filtered = skills.filter((skill) => {
       if (filter.agentId && skill.agentId !== filter.agentId) return false;
       if (filter.starred && !skill.starred) return false;
-      if (filter.tagId && !skill.tags.some((tag) => tag.id === filter.tagId)) return false;
-      if (filter.tagGroupId) {
-        const ids = new Set(tagsInGroup(filter.tagGroupId, settings.customTags).map((tag) => tag.id));
-        if (!skill.tags.some((tag) => ids.has(tag.id))) return false;
-      }
+      if (filter.tagId && !displayTags(skill).some((tag) => tag.id === filter.tagId)) return false;
+      if (groupIds && !displayTags(skill).some((tag) => groupIds.has(tag.id))) return false;
       if (categorySkillNames && !categorySkillNames.has(skill.name)) return false;
       if (provFilter !== "all" && (provenance.get(skill.name)?.status ?? "unknown") !== provFilter) return false;
       if (!q) return true;
@@ -535,7 +546,7 @@ export default function App() {
       }
     }
     return Array.from(seen.values());
-  }, [filter, query, skills, settings.customAgents, settings.customTags, provFilter, provenance]);
+  }, [filter, query, skills, settings.customAgents, tagGroups, provFilter, provenance]);
 
   // Skills that live inside any manual folder should NOT appear in the overview.
   const classifiedNames = useMemo(() => {
@@ -1314,7 +1325,8 @@ export default function App() {
     try {
       const updated = await api.setSkillTags(activeTab.skill.id, tags);
       updateTabs((list) => list.map((t) => (t.skill.id === updated.id ? { ...t, skill: updated } : t)));
-      setSkills((items) => items.map((item) => (item.id === updated.id ? updated : item)));
+      setSkills((items) => items.map((item) => item.id === updated.id ? updated :
+        item.name === updated.name && item.classificationUnknown ? { ...item, classificationUnknown: false } : item));
     } catch (err) {
       setError(errorMessage(err));
     }
@@ -1429,10 +1441,12 @@ export default function App() {
     const sig = (list: Settings["customAgents"]) =>
       JSON.stringify(list.map((a) => [a.id, a.paths, a.enabled]).sort());
     const needsRescan = sig(confirmedSettingsRef.current.customAgents) !== sig(next.customAgents);
+    const classificationChanged = confirmedSettingsRef.current.cloudClassification !== next.cloudClassification;
     confirmedSettingsRef.current = next;
     setConfirmedSettings(next);
     if (revision === settingsEditRevision.current) setSettings(next);
     if (needsRescan) void refresh();
+    else if (classificationChanged && revision === settingsEditRevision.current) classifyRef.current();
   }
 
   async function updateSettings(next: Settings) {
@@ -1564,7 +1578,8 @@ export default function App() {
     if (skill.tags.some((t) => t.id === tag.id)) return;
     try {
       const updated = await api.setSkillTags(skill.id, [...skill.tags, tag]);
-      setSkills((items) => items.map((item) => (item.id === updated.id ? updated : item)));
+      setSkills((items) => items.map((item) => item.id === updated.id ? updated :
+        item.name === updated.name && item.classificationUnknown ? { ...item, classificationUnknown: false } : item));
       updateTabs((list) => list.map((t) => (t.skill.id === updated.id ? { ...t, skill: updated } : t)));
       showToast(`已为 ${skill.name} 添加标签「${tag.name}」`);
     } catch (err) {
@@ -1665,8 +1680,8 @@ export default function App() {
   const overviewTools = (
     <div className="page-tools">
       {classifyProgress && (
-        <span className="trace-progress" title="未归类的技能会把名字、简介和一段摘录发到分类服务">
-          <Loader2 size={13} className="spin" /> {classifyProgress.total > 0 ? `归类 ${classifyProgress.done}/${classifyProgress.total}` : "正在归类"}
+        <span className="trace-progress" title="云端 AI 自动打标">
+          <Loader2 size={13} className="spin" /> {classifyProgress.total > 0 ? `云端打标 ${classifyProgress.done}/${classifyProgress.total}` : "云端打标中"}
         </span>
       )}
       {traceProgress && (
@@ -1694,7 +1709,7 @@ export default function App() {
 
   function scopeLabel() {
     if (filter.starred) return "收藏夹";
-    if (filter.tagId) return settings.customTags.find((tag) => tag.id === filter.tagId)?.name ?? "标签";
+    if (filter.tagId) return sidebarTags.find((tag) => tag.id === filter.tagId)?.name ?? "标签";
     if (filter.tagGroupId) return tagGroups.find((group) => group.id === filter.tagGroupId)?.name ?? "标签";
     if (filter.agentId) return agentName(agents, filter.agentId);
     return "全部 Skill";
@@ -1717,7 +1732,7 @@ export default function App() {
       return { eyebrow: <><Star size={12} /> 资料库</>, title: "收藏夹", meta: countText };
     }
     if (filter.tagId) {
-      const tag = settings.customTags.find((item) => item.id === filter.tagId);
+      const tag = sidebarTags.find((item) => item.id === filter.tagId);
       return {
         eyebrow: <><span className="tag-dot" style={{ background: tag?.color }} /> 标签</>,
         title: tag?.name ?? "标签",
@@ -1809,6 +1824,24 @@ export default function App() {
     return (
       <div className="page" key={`scope:${filter.agentId ?? ""}:${filter.tagId ?? ""}:${filter.tagGroupId ?? ""}:${filter.starred ? 1 : 0}`}>
         <PageHead eyebrow={head.eyebrow} title={head.title} meta={head.meta} tools={overviewTools} />
+        {!booting && !error && skills.length > 0 && !settings.cloudClassification && !settings.cloudClassificationPrompted && (
+          <section className="settings-card" aria-label="开启云端 AI 自动打标" style={{ marginBottom: 18 }}>
+            <div className="setting-row">
+              <div className="setting-copy">
+                <strong>用云端 AI 自动打标？</strong>
+                <CloudTaggingNotice />
+              </div>
+            </div>
+            <div className="settings-actions">
+              <div className="settings-actions-group">
+                <button className="btn btn-primary btn-sm" onClick={() => void updateSettings({ ...settings, cloudClassification: true, cloudDetails: true, cloudClassificationPrompted: true })}>
+                  <Sparkles size={14} /> 开启并打标
+                </button>
+                <button className="btn btn-sm" onClick={() => void updateSettings({ ...settings, cloudClassification: false, cloudDetails: false, cloudClassificationPrompted: true })}>暂不开启</button>
+              </div>
+            </div>
+          </section>
+        )}
         {!booting && !error && showGuide && !query.trim() && !filter.agentId && !filter.tagId && !filter.tagGroupId && !filter.starred && provFilter === "all" && (
           <QuickStart
             empty={skills.length === 0}
@@ -1868,6 +1901,18 @@ export default function App() {
   const translationShowing = Boolean(activeDoc?.translation?.showing && (activeDoc.translation.status === "loading" || activeDoc.translation.status === "done"));
 
   function renderSidebarTag(tag: Tag) {
+    if (tag === UNKNOWN_TAG) {
+      return (
+        <div className="sidebar-tag-item" key={tag.id}>
+          <button className={navClass(onSkillsPane && !openFolder && filter.tagId === tag.id)}
+            title="云端 AI 未找到合适的分类。手动添加标签后会自动移出。"
+            onClick={() => navigate({ filter: { tagId: tag.id }, folder: null })}>
+            <span className="tag-dot" style={{ background: tag.color }} /> <span className="agent-name">{tag.name}</span>
+            <span className="nav-count">{skillNamesByTag.get(tag.id)?.size ?? 0}</span>
+          </button>
+        </div>
+      );
+    }
     const dropKey = `tag:${tag.id}`;
     const count = skillNamesByTag.get(tag.id)?.size ?? 0;
     return (
@@ -1901,7 +1946,7 @@ export default function App() {
                   const remaining = settings.customTags.filter((t) => t.id !== tag.id);
                   void updateSettings({ ...settings, customTags: remaining });
                   setConfirmDeleteTagId(null);
-                  if (filter.tagId === tag.id || (filter.tagGroupId && tagsInGroup(filter.tagGroupId, remaining).length === 0)) setFilter({});
+                  if (filter.tagId === tag.id || (filter.tagGroupId && !groupTagsForSidebar(remaining, settings.cloudTagAliases).some((group) => group.id === filter.tagGroupId))) setFilter({});
                 }} title="确认删除"><Check size={12} /></button>
                 <button className="icon-btn" onClick={(e) => {
                   e.stopPropagation();
@@ -2210,14 +2255,12 @@ export default function App() {
             <div className={`view page-scroll${isHome ? "" : " is-hidden"}`} ref={pageScrollRef} aria-hidden={!isHome || undefined}>
               {pane === "settings" ? (
                 <div className="page page-settings" key="settings">
-                  <PageHead
-                    eyebrow={<><SettingsIcon size={12} /> 偏好设置</>}
-                    title="设置"
-                    meta={<>主题、快捷键、溯源、翻译与 Agent 目录{updateInfo?.currentVersion ? <><span className="page-meta-sep" />SkillAnvil {updateInfo.currentVersion}</> : null}</>}
-                  />
+                  <PageHead title="设置" />
                   <SettingsPanel
                     settings={settings}
                     onChange={updateSettings}
+                    onClassify={() => autoClassify(true)}
+                    classifying={classifyProgress !== null}
                     onEnableAgents={enableInstalledAgents}
                     agents={agents}
                     traceProgress={traceProgress}
@@ -2566,7 +2609,7 @@ export default function App() {
       <footer className="statusbar">
         <span>{agents.length} agents</span>
         <span>{uniqueSkillCount} skills</span>
-        {classifyProgress && <span className="statusbar-progress"><Loader2 size={11} className="spin" /> {classifyProgress.total > 0 ? `归类 ${classifyProgress.done}/${classifyProgress.total}` : "正在归类"}</span>}
+        {classifyProgress && <span className="statusbar-progress"><Loader2 size={11} className="spin" /> {classifyProgress.total > 0 ? `云端打标 ${classifyProgress.done}/${classifyProgress.total}` : "云端打标中"}</span>}
         {traceProgress && <span className="statusbar-progress"><Loader2 size={11} className="spin" /> 溯源 {traceProgress.done}/{traceProgress.total}</span>}
         {activeDoc && <span className={`statusbar-save state-${activeDoc.saveState}`}>{saveStateText(activeDoc.saveState)}</span>}
       </footer>
@@ -3140,7 +3183,7 @@ const SkillCard = memo(function SkillCard({
       <p>{translateOn && descriptionZh ? descriptionZh : (skill.description || "未提供描述")}</p>
       <AgentPresence agentIds={agentIds} agents={agents} />
       <div className="tag-row">
-        {skill.tags.map((tag) => <span key={tag.id} style={{ borderColor: tag.color }}>{tag.name}</span>)}
+        {displayTags(skill).map((tag) => <span key={tag.id} style={{ borderColor: tag.color }}>{tag.name}</span>)}
       </div>
       <footer>
         <span>v{skill.version || "0.0.0"}</span>
@@ -3288,10 +3331,9 @@ function QuickStart({ empty, shortcut, onSearch, onSettings, onDismiss }: {
   );
 }
 
-function SettingsSection({ id, title, description, action, children, bodyClassName }: {
+function SettingsSection({ id, title, action, children, bodyClassName }: {
   id: string;
   title: string;
-  description?: ReactNode;
   action?: ReactNode;
   children: ReactNode;
   bodyClassName?: string;
@@ -3299,10 +3341,7 @@ function SettingsSection({ id, title, description, action, children, bodyClassNa
   return (
     <section className="settings-section" tabIndex={-1} id={id} aria-labelledby={`${id}-title`}>
       <header className="settings-section-head">
-        <div>
-          <h2 id={`${id}-title`}>{title}</h2>
-          {description && <p>{description}</p>}
-        </div>
+        <h2 id={`${id}-title`}>{title}</h2>
         {action && <div className="settings-section-action">{action}</div>}
       </header>
       <div className={bodyClassName ? `settings-card ${bodyClassName}` : "settings-card"}>{children}</div>
@@ -3314,9 +3353,21 @@ function agentSearchKey(text: string) {
   return text.toLowerCase().replace(/[\s_-]+/g, "");
 }
 
-function SettingsPanel({ settings, onChange, onEnableAgents, agents, traceProgress, onTraceScoped, onShowProvenanceInfo, updateInfo, updateDismissed, onDismissUpdate }: {
+function CloudTaggingNotice() {
+  return (
+    <>
+      <span>同意后，SkillAnvil 会将 Skill 名称和简介（最多 600 字，缺少简介时取正文首段）经 classify.sakisaki.top 发给 AIHubMix 的 Jev 模型。请确认其中没有机密信息。</span>
+      <span>SkillAnvil 仅用这些内容打标，不用于训练，不写入分类服务日志。服务可见 IP，并接收每日随机标识用于限流。第三方处理遵循其隐私政策。</span>
+      <span>开启后立即重新判断旧版自动标签和未知项，保留手动设置。之后每次扫描会处理新项目，可在「设置 → 标签」关闭。</span>
+    </>
+  );
+}
+
+function SettingsPanel({ settings, onChange, onClassify, classifying, onEnableAgents, agents, traceProgress, onTraceScoped, onShowProvenanceInfo, updateInfo, updateDismissed, onDismissUpdate }: {
   settings: Settings;
   onChange: (settings: Settings) => void;
+  onClassify: () => void;
+  classifying: boolean;
   onEnableAgents: (ids: string[]) => Promise<EnableInstalledAgentsResult>;
   agents: Agent[];
   traceProgress: { done: number; total: number } | null;
@@ -3526,7 +3577,6 @@ function SettingsPanel({ settings, onChange, onEnableAgents, agents, traceProgre
 
   const selectedAgent = selectedAgentId ? settings.customAgents.find((a) => a.id === selectedAgentId) : null;
   const selectedHarness = selectedAgentId ? harnessById.get(selectedAgentId) : undefined;
-  const enabledCount = settings.customAgents.filter((agent) => agent.enabled).length;
   const directoryEntries = [
     ...settings.customAgents.map((agent) => ({ ...agent, tier: harnessById.get(agent.id)?.tier ?? 0 })),
     ...harnessCatalog.filter((entry) => entry.status !== "native").map((entry) => ({ ...entry, builtin: true, enabled: false })),
@@ -3632,9 +3682,9 @@ function SettingsPanel({ settings, onChange, onEnableAgents, agents, traceProgre
         ))}
       </nav>
 
-      <SettingsSection id="settings-general" title="外观与行为" description="主题、全局快捷键与窗口行为。">
+      <SettingsSection id="settings-general" title="外观与行为">
         <div className="setting-row">
-          <span className="setting-copy"><strong>主题</strong><span>编辑器配色随主题调整。</span></span>
+          <span className="setting-copy"><strong>主题</strong></span>
           <CustomSelect
             value={settings.theme}
             options={[
@@ -3647,15 +3697,15 @@ function SettingsPanel({ settings, onChange, onEnableAgents, agents, traceProgre
           />
         </div>
         <div className="setting-row">
-          <span className="setting-copy"><strong>全局快捷键</strong><span>随时唤出 SkillAnvil。macOS 默认 Cmd+Shift+K，Windows/Linux 默认 Ctrl+Shift+K。</span></span>
+          <span className="setting-copy"><strong>全局快捷键</strong></span>
           <ShortcutInput value={settings.shortcut} onChange={(shortcut) => onChange({ ...settings, shortcut })} />
         </div>
         <label className="setting-row toggle-row">
-          <span className="setting-copy"><strong>关闭窗口时最小化到系统托盘</strong><span>托盘不可用时会直接退出，避免留下无法唤出的后台进程。</span></span>
+          <span className="setting-copy"><strong>关闭窗口时最小化到系统托盘</strong></span>
           <input type="checkbox" className="switch" checked={settings.minimizeToTray} onChange={(event) => onChange({ ...settings, minimizeToTray: event.target.checked })} />
         </label>
         <label className="setting-row toggle-row">
-          <span className="setting-copy"><strong>保存时创建本地快照</strong><span>每个文件保留最近 20 个版本，可在编辑页的「版本历史」中对比与回滚。</span></span>
+          <span className="setting-copy"><strong>保存时创建本地快照</strong><span>每个文件保留最近 20 个版本。</span></span>
           <input type="checkbox" className="switch" checked={settings.snapshotsEnabled} onChange={(event) => onChange({ ...settings, snapshotsEnabled: event.target.checked })} />
         </label>
       </SettingsSection>
@@ -3663,10 +3713,10 @@ function SettingsPanel({ settings, onChange, onEnableAgents, agents, traceProgre
       <SettingsSection
         id="settings-provenance"
         title="Skill 溯源"
-        description={<>对照 skills.sh 自动判断每个 Skill 来自哪个 GitHub 仓库。<button type="button" className="link-button" onClick={onShowProvenanceInfo}>了解溯源逻辑</button></>}
+        action={<button type="button" className="link-button" onClick={onShowProvenanceInfo}>了解溯源逻辑</button>}
       >
         <div className="setting-row">
-          <span className="setting-copy"><strong>溯源范围</strong><span>限定只对某个 Agent 的 Skill 溯源，可加快首次速度。</span></span>
+          <span className="setting-copy"><strong>溯源范围</strong></span>
           <CustomSelect
             value={settings.provenanceAgentId ?? "all"}
             options={[
@@ -3678,23 +3728,16 @@ function SettingsPanel({ settings, onChange, onEnableAgents, agents, traceProgre
           />
         </div>
         <div className="setting-row">
-          <span className="setting-copy">
-            <strong>立即溯源</strong>
-            <span>重新检查{settings.provenanceAgentId ? ` ${agentName(agents, settings.provenanceAgentId)} 的` : "所有"} Skill 的来源。结果会缓存，平时无需手动触发。</span>
-          </span>
+          <span className="setting-copy"><strong>重新检查来源</strong></span>
           <button className="btn" onClick={onTraceScoped} disabled={traceProgress !== null}>
             {traceProgress ? <Loader2 size={14} className="spin" /> : <BadgeCheck size={14} />} {traceProgress ? `溯源中 ${traceProgress.done}/${traceProgress.total}` : "开始溯源"}
           </button>
         </div>
       </SettingsSection>
 
-      <SettingsSection
-        id="settings-translation"
-        title="Skill 翻译"
-        description="自带接口（OpenAI 兼容或 Anthropic 原生），在编辑页与总览把英文 Skill 一键译成中文。译文只读，绝不改原文件；Key 仅保存在本机。"
-      >
+      <SettingsSection id="settings-translation" title="Skill 翻译">
         <div className="setting-row">
-          <span className="setting-copy"><strong>接口协议</strong><span>DeepSeek、通义、OpenRouter 等选 OpenAI 兼容。</span></span>
+          <span className="setting-copy"><strong>接口协议</strong></span>
           <CustomSelect
             value={settings.translation.protocol}
             options={[
@@ -3828,13 +3871,28 @@ function SettingsPanel({ settings, onChange, onEnableAgents, agents, traceProgre
       <SettingsSection
         id="settings-tags"
         title="标签管理"
-        description="用于给 Skill 打标。也可以把 Skill 卡片直接拖到侧边栏的标签上。自动归类时，技能的名字、简介和一段正文摘录会发到分类服务。"
         action={addingTag ? (
           <InlineInput placeholder="标签名称" onSubmit={addTagWithName} onCancel={() => setAddingTag(false)} />
         ) : (
           <button className="btn btn-sm" onClick={() => setAddingTag(true)}><Plus size={13} /> 添加标签</button>
         )}
       >
+        <label className="setting-row toggle-row">
+          <span className="setting-copy">
+            <strong>云端 AI 自动打标</strong>
+            {settings.cloudClassification
+              ? <span>扫描时会将新 Skill 的名称和简介发送至 AIHubMix。</span>
+              : <CloudTaggingNotice />}
+          </span>
+          <input type="checkbox" className="switch" aria-label="云端 AI 自动打标" checked={settings.cloudClassification ?? false} onChange={(event) => onChange({ ...settings, cloudClassification: event.target.checked, cloudDetails: event.target.checked, cloudClassificationPrompted: true })} />
+        </label>
+        {settings.cloudClassification && (
+          <div className="settings-actions">
+            <button className="btn btn-sm" disabled={classifying} onClick={onClassify}>
+              <Sparkles size={14} /> {classifying ? "云端打标中…" : "立即打标"}
+            </button>
+          </div>
+        )}
         {settings.customTags.length === 0 ? (
           <p className="settings-empty">还没有标签。</p>
         ) : (
@@ -3881,7 +3939,6 @@ function SettingsPanel({ settings, onChange, onEnableAgents, agents, traceProgre
       <SettingsSection
         id="settings-agents"
         title="Agent 目录"
-        description={`查看加载方式与 Skill 目录，启用后显示在左侧（当前已启用 ${enabledCount} 个）。目录中的第一条路径用于同步。`}
         bodyClassName="custom-agent-panel"
         action={addingAgent ? (
           addingAgentStep === "name" ? (
@@ -3942,11 +3999,11 @@ function SettingsPanel({ settings, onChange, onEnableAgents, agents, traceProgre
         {directoryEntries.length === 0 && <p className="agent-directory-empty">没有匹配的 Agent。</p>}
       </SettingsSection>
 
-      <SettingsSection id="settings-about" title="关于" description="SkillAnvil 是一个本地优先的 Coding Agent Skill 工作台。">
+      <SettingsSection id="settings-about" title="关于">
         <div className="setting-row">
           <span className="setting-copy">
             <strong>版本更新</strong>
-            <span>当前版本 {updateInfo?.currentVersion ?? "—"}。启动时自动检查，也可以手动触发。</span>
+            <span>当前版本 {updateInfo?.currentVersion ?? "—"}</span>
           </span>
           <div className="setting-action">
             {checkUpdateResult && !checkUpdateResult.hasUpdate && <span className="test-chip ok">✓ 已是最新版本</span>}

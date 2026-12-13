@@ -46,6 +46,7 @@ export interface Skill {
   lastSyncCommit?: string | null;
   localModified: boolean;
   starred: boolean;
+  classificationUnknown: boolean;
   tags: Tag[];
   files: SkillFile[];
   updatedAt: string;
@@ -65,6 +66,7 @@ export interface Tag {
 }
 
 export interface ClassifySkillUpdate {
+  classificationUnknown: boolean;
   id: string;
   tags: Tag[];
 }
@@ -98,6 +100,10 @@ export interface Settings {
   customTags: Tag[];
   customAgents: AgentPathConfig[];
   snapshotsEnabled: boolean;
+  cloudClassification: boolean;
+  cloudDetails: boolean;
+  cloudClassificationPrompted: boolean;
+  cloudTagAliases?: Record<string, string>;
   provenanceAgentId?: string | null;
   translation: TranslationConfig;
 }
